@@ -191,6 +191,46 @@ export function calculateFat32Split(
   };
 }
 
+/**
+ * Returns the chunk extension for a given file index matching FAT32 / Wii Backup Manager conventions.
+ */
+export function getSplitExtension(format: GameFormat, index: number): string {
+  const baseExt = format === 'wua' ? '.wua' : format === 'iso' ? '.iso' : '.wbfs';
+  if (index === 0) return baseExt;
+  if (format === 'wbfs') return `.wbf${index}`;
+  return `.part${String(index).padStart(2, '0')}`;
+}
+
+/**
+ * Transforms a game entry whose file exceeds 4 GiB into a FAT32-ready split entry.
+ * Wii ISO images are normalized to WBFS split segments (.wbfs + .wbf1...) for vWii loaders.
+ */
+export function applyAutoSplitToGame(
+  game: GameEntry,
+  splitMode: '4gib-aligned' | '2gib-safe' = '4gib-aligned',
+  clusterSizeKb: 32 | 64 = 32
+): GameEntry {
+  const targetFormat: GameFormat = game.format === 'iso' ? 'wbfs' : game.format;
+  const calc = calculateFat32Split(game.totalBytes, game.titleId, targetFormat, splitMode, clusterSizeKb);
+  if (!calc.needsSplit || calc.chunks.length === 0) {
+    return game;
+  }
+  const largestChunk = calc.chunks.reduce((max, c) => Math.max(max, c.bytes), 0);
+  const newUsbPath =
+    game.platform === 'wii' && game.format === 'iso'
+      ? buildUsbPath('wii', 'wbfs', game.title, game.titleId)
+      : game.usbPath;
+
+  return {
+    ...game,
+    format: targetFormat,
+    largestFileBytes: largestChunk,
+    splitParts: calc.chunks.map((c) => c.filename),
+    usbPath: newUsbPath,
+    notes: `Découpé automatiquement en ${calc.chunkCount} segments alignés (${calc.chunks.map((c) => c.filename).join(', ')}) sous la limite FAT32 de 4 Gio.`,
+  };
+}
+
 export interface ImportedFileDescriptor {
   relativePath: string;
   size: number;

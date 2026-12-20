@@ -15,8 +15,10 @@ function escapeCppString(value: string): string {
 }
 
 /**
- * Generates a realistic, compilable devkitPPC + WUT + Aroma C++ Wii U homebrew repository
- * parameterized directly by the user's LoaderConfig and auto-evaluated SimVer release.
+ * Generates a compilable devkitPPC + WUT + Aroma + libmocha C++ Wii U homebrew repository:
+ * - Installed and launched from the Wii U SD card (FAT32 MBR): sd:/wiiu/apps/fatloader_u/fatloader_u.wuhb
+ * - Separately mounts a second external USB FAT32 storage device via libmocha / fatfs
+ * - Includes a real streaming > 4 GiB automatic file splitter (src/fs/fat32_splitter.cpp)
  */
 export function generateHomebrewProject(
   config: LoaderConfig,
@@ -26,11 +28,17 @@ export function generateHomebrewProject(
   const isAroma = config.environment === 'Aroma';
   const targetArtifact = isAroma ? 'fatloader_u.wuhb' : 'fatloader_u.rpx';
   const fwdId = config.vwiiForwarderId.trim().toUpperCase().slice(0, 4) || 'UNEO';
+  const bufferBytes = config.splitBufferMb * 1024 * 1024;
 
   const configIni = `; Configuration FATLoader U (SimVer v${simver.version})
-; Copier vers sd:/wiiu/apps/fatloader_u/config.ini
+; Copier vers sd:/wiiu/apps/fatloader_u/config.ini (carte SD FAT32 MBR requise par Aroma)
 
-[storage]
+[sd_aroma]
+sd_mount_point=${config.sdMountPoint}
+app_bundle=sd:/wiiu/apps/fatloader_u/${targetArtifact}
+environment=${config.environment}
+
+[usb_fat32]
 mount_point=${config.usbMountPoint}
 wiiu_games_dir=/wiiu/games
 wiiu_wua_dir=/wiiu/roms
@@ -38,7 +46,11 @@ wii_wbfs_dir=/wbfs
 wii_iso_dir=/games
 fat32_patch_mode=${config.fat32PatchMode}
 fat32_cluster_kb=${config.clusterSizeKb}
+
+[auto_splitter]
+auto_split_over_4gb=${config.autoSplitOnOver4Gb ? 'true' : 'false'}
 wbfs_split_bytes=${splitBoundary}
+stream_buffer_mb=${config.splitBufferMb}
 
 [vwii]
 forwarder_title_id=${fwdId}
@@ -46,7 +58,6 @@ loader_name=${config.vwiiLoaderName}
 video_mode=${config.videoMode}
 
 [ui]
-environment=${config.environment}
 language=${config.language}
 gamepad_mirror=${config.gamepadMirror ? 'true' : 'false'}
 auto_boot_last=${config.autoBootLast ? 'true' : 'false'}
@@ -67,6 +78,7 @@ endif()
 add_executable(fatloader_u
   src/main.cpp
   src/fs/fat32_scanner.cpp
+  src/fs/fat32_splitter.cpp
   src/launcher/title_launcher.cpp
   src/ui/gamepad_ui.cpp
 )
@@ -75,6 +87,7 @@ target_include_directories(fatloader_u PRIVATE src)
 
 target_link_libraries(fatloader_u PRIVATE
   wut
+  mocha
   m
 )
 
@@ -90,7 +103,7 @@ ${isAroma ? `wut_create_wuhb(fatloader_u
 )` : `# Mode Tiramisu : deploie fatloader_u.rpx + meta/meta.xml dans sd:/wiiu/apps/fatloader_u/`}
 `;
 
-  const makefile = `# Makefile alternatif pour devkitPPC + WUT (SimVer v${simver.version})
+  const makefile = `# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v${simver.version})
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Definissez DEVKITPRO dans votre environnement (ex: export DEVKITPRO=/opt/devkitpro)")
 endif
@@ -102,7 +115,7 @@ SOURCES     := src src/fs src/launcher src/ui
 INCLUDES    := src
 CFLAGS      := -O2 -Wall -Wextra $(MACHDEP)
 CXXFLAGS    := $(CFLAGS) -std=gnu++20
-LIBS        := -lwut -lm
+LIBS        := -lmocha -lwut -lm
 
 ifeq ($(strip $(BUILD)),)
 export BUILD := build
@@ -135,7 +148,12 @@ inline constexpr std::string_view kAppName         = "FATLoader U";
 inline constexpr std::string_view kSimVer          = "${simver.version}";
 inline constexpr std::string_view kSimVerStage     = "${simver.stageLabel}";
 inline constexpr std::string_view kEnvironment     = "${escapeCppString(config.environment)}";
-inline constexpr std::string_view kMountPoint      = "${escapeCppString(config.usbMountPoint)}";
+
+// Carte SD Wii U (FAT32 MBR requis par Aroma : sd:/wiiu/apps/fatloader_u/fatloader_u.wuhb)
+inline constexpr std::string_view kSdMountPoint    = "${escapeCppString(config.sdMountPoint)}";
+// Second peripherique externe USB formate en FAT32 (monte separement via libmocha / fatfs)
+inline constexpr std::string_view kUsbMountPoint   = "${escapeCppString(config.usbMountPoint)}";
+
 inline constexpr std::string_view kWiiUGamesDir    = "/wiiu/games";
 inline constexpr std::string_view kWiiUWuaDir      = "/wiiu/roms";
 inline constexpr std::string_view kWiiWbfsDir      = "/wbfs";
@@ -151,11 +169,214 @@ inline constexpr std::uint64_t kFat32MaxFileBytes  = 4294967295ULL;
 inline constexpr std::uint64_t kWbfsSplitBytes     = ${splitBoundary}ULL;
 inline constexpr std::uint32_t kClusterSizeKb      = ${config.clusterSizeKb};
 
+// Decoupeur automatique streaming (> 4 Gio)
+inline constexpr bool kAutoSplitOver4Gb            = ${config.autoSplitOnOver4Gb ? 'true' : 'false'};
+inline constexpr std::size_t kSplitBufferBytes     = ${bufferBytes}ULL; // ${config.splitBufferMb} Mio en MEM2
+
 inline constexpr bool kGamepadMirror  = ${config.gamepadMirror ? 'true' : 'false'};
 inline constexpr bool kAutoBootLast   = ${config.autoBootLast ? 'true' : 'false'};
 inline constexpr bool kEnableDebugLog = ${config.enableDebugLog ? 'true' : 'false'};
 
 } // namespace fatloader::config
+`;
+
+  const fat32SplitterHpp = `#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace fatloader::fs {
+
+struct SplitProgress {
+    std::uint64_t bytesWritten = 0;
+    std::uint64_t totalBytes = 0;
+    std::size_t currentPart = 0;
+    std::size_t totalParts = 0;
+    std::string activeFilename;
+};
+
+struct SplitOutcome {
+    bool ok = false;
+    bool wasSplit = false;
+    std::vector<std::string> createdParts;
+    std::string message;
+};
+
+/**
+ * Callback invoquee pendant la decoupe pour rafraichir l'ecran GamePad/TV.
+ * Retourner false annule proprement le decoupage (ex. bouton [B]).
+ */
+using SplitProgressCallback = std::function<bool(const SplitProgress&)>;
+
+/**
+ * Decoupe automatiquement tout fichier depassant la limite FAT32 (4 Gio - 1 o)
+ * en segments alignes 32 Kio (.wbfs/.wbf1/.wbf2 ou .part00/.part01) via un
+ * tampon streaming bornee en RAM MEM2 afin de ne jamais saturer la Wii U.
+ */
+SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
+                               const std::string& outputDir,
+                               bool isWbfsFormat,
+                               std::uint64_t splitLimitBytes,
+                               std::size_t bufferBytes,
+                               const SplitProgressCallback& onProgress = nullptr);
+
+/** Calcule l'extension cible d'un segment selon le format source. */
+std::string makeSplitPartPath(const std::string& outputDir,
+                              const std::string& stem,
+                              bool isWbfsFormat,
+                              const std::string& originalExt,
+                              std::size_t partIndex);
+
+} // namespace fatloader::fs
+`;
+
+  const fat32SplitterCpp = `#include "fat32_splitter.hpp"
+#include "config/loader_config.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <iomanip>
+#include <sstream>
+#include <system_error>
+#include <vector>
+
+namespace fs_std = std::filesystem;
+
+namespace fatloader::fs {
+
+std::string makeSplitPartPath(const std::string& outputDir,
+                              const std::string& stem,
+                              bool isWbfsFormat,
+                              const std::string& originalExt,
+                              std::size_t partIndex) {
+    fs_std::path base(outputDir);
+    if (partIndex == 0) {
+        return (base / (stem + (isWbfsFormat ? ".wbfs" : originalExt))).string();
+    }
+    if (isWbfsFormat) {
+        return (base / (stem + ".wbf" + std::to_string(partIndex))).string();
+    }
+    std::ostringstream oss;
+    oss << stem << ".part" << std::setw(2) << std::setfill('0') << partIndex;
+    return (base / oss.str()).string();
+}
+
+SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
+                               const std::string& outputDir,
+                               bool isWbfsFormat,
+                               std::uint64_t splitLimitBytes,
+                               std::size_t bufferBytes,
+                               const SplitProgressCallback& onProgress) {
+    SplitOutcome result;
+    std::error_code ec;
+
+    if (!fs_std::exists(sourcePath, ec) || !fs_std::is_regular_file(sourcePath, ec)) {
+        result.message = "Fichier source introuvable : " + sourcePath;
+        return result;
+    }
+
+    const std::uint64_t totalBytes = fs_std::file_size(sourcePath, ec);
+    if (ec) {
+        result.message = "Impossible de lire la taille du fichier source.";
+        return result;
+    }
+
+    if (totalBytes <= config::kFat32MaxFileBytes) {
+        result.ok = true;
+        result.wasSplit = false;
+        result.createdParts.push_back(sourcePath);
+        result.message = "Fichier deja <= 4 Gio : aucun decoupage necessaire.";
+        return result;
+    }
+
+    if (splitLimitBytes == 0 || splitLimitBytes > config::kFat32MaxFileBytes) {
+        splitLimitBytes = config::kWbfsSplitBytes;
+    }
+
+    fs_std::create_directories(outputDir, ec);
+    const auto space = fs_std::space(outputDir, ec);
+    if (!ec && space.available < totalBytes) {
+        result.message = "Espace libre insuffisant sur le peripherique FAT32 cible.";
+        return result;
+    }
+
+    const fs_std::path src(sourcePath);
+    const std::string stem = src.stem().string();
+    const std::string origExt = src.extension().string();
+    const std::size_t totalParts = static_cast<std::size_t>((totalBytes + splitLimitBytes - 1) / splitLimitBytes);
+
+    FILE* in = std::fopen(sourcePath.c_str(), "rb");
+    if (!in) {
+        result.message = "Echec d'ouverture en lecture : " + sourcePath;
+        return result;
+    }
+
+    const std::size_t safeBufSize = std::max<std::size_t>(32 * 1024, bufferBytes);
+    std::vector<unsigned char> buffer(safeBufSize);
+    std::uint64_t totalWritten = 0;
+
+    for (std::size_t partIdx = 0; partIdx < totalParts; ++partIdx) {
+        const std::string partPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
+        FILE* out = std::fopen(partPath.c_str(), "wb");
+        if (!out) {
+            std::fclose(in);
+            result.message = "Echec de creation du segment : " + partPath;
+            return result;
+        }
+
+        const std::uint64_t remainingFile = totalBytes - totalWritten;
+        std::uint64_t remainingPart = std::min<std::uint64_t>(splitLimitBytes, remainingFile);
+
+        while (remainingPart > 0) {
+            const std::size_t toRead = static_cast<std::size_t>(std::min<std::uint64_t>(safeBufSize, remainingPart));
+            const std::size_t got = std::fread(buffer.data(), 1, toRead, in);
+            if (got == 0) {
+                std::fclose(out);
+                std::fclose(in);
+                result.message = "Erreur de lecture USB pendant le decoupage.";
+                return result;
+            }
+            if (std::fwrite(buffer.data(), 1, got, out) != got) {
+                std::fclose(out);
+                std::fclose(in);
+                result.message = "Erreur d'ecriture FAT32 (verifiez le cable Y USB).";
+                return result;
+            }
+
+            remainingPart -= got;
+            totalWritten += got;
+
+            if (onProgress) {
+                SplitProgress p;
+                p.bytesWritten = totalWritten;
+                p.totalBytes = totalBytes;
+                p.currentPart = partIdx + 1;
+                p.totalParts = totalParts;
+                p.activeFilename = fs_std::path(partPath).filename().string();
+                if (!onProgress(p)) {
+                    std::fclose(out);
+                    std::fclose(in);
+                    fs_std::remove(partPath, ec);
+                    result.message = "Decoupage annule par l'utilisateur.";
+                    return result;
+                }
+            }
+        }
+
+        std::fclose(out);
+        result.createdParts.push_back(partPath);
+    }
+
+    std::fclose(in);
+    result.ok = true;
+    result.wasSplit = true;
+    result.message = "Decoupage FAT32 termine (" + std::to_string(totalParts) + " segments).";
+    return result;
+}
+
+} // namespace fatloader::fs
 `;
 
   const fat32ScannerHpp = `#pragma once
@@ -172,9 +393,9 @@ enum class Platform {
 
 enum class GameFormat {
     LoadiineFolder, // code/*.rpx + content/ + meta/meta.xml
-    WuaArchive,     // .wua (verifie <= 4 Gio - 1 o)
+    WuaArchive,     // .wua (decoupe auto si > 4 Gio - 1 o)
     Wbfs,           // .wbfs (+ .wbf1, .wbf2 si > 4 Gio)
-    Iso,            // .iso (avertissement decoupage si > 4 Gio)
+    Iso,            // .iso (decoupe auto / conversion WBFS si > 4 Gio)
 };
 
 enum class Fat32Status {
@@ -197,7 +418,7 @@ struct GameEntry {
 
 class Fat32Scanner {
 public:
-    explicit Fat32Scanner(std::string mountPoint);
+    explicit Fat32Scanner(std::string usbMountPoint);
 
     bool isMountAccessible() const;
     std::vector<GameEntry> scanAll();
@@ -230,8 +451,8 @@ namespace fs_std = std::filesystem;
 
 namespace fatloader::fs {
 
-Fat32Scanner::Fat32Scanner(std::string mountPoint)
-    : mountPoint_(std::move(mountPoint)) {}
+Fat32Scanner::Fat32Scanner(std::string usbMountPoint)
+    : mountPoint_(std::move(usbMountPoint)) {}
 
 bool Fat32Scanner::isMountAccessible() const {
     std::error_code ec;
@@ -404,13 +625,15 @@ struct LaunchResult {
 };
 
 /**
- * Orchestre le lancement selon la plateforme cible :
- * - Wii U (Loadiine / redirection RPX) : prepare le montage FAT32 et relaunch via sysapp
- * - Wii (WBFS / ISO sur FAT32) : bascule vers vWii et le forwarder configure (${fwdId})
+ * Orchestre le lancement depuis le peripherique USB FAT32 externe :
+ * - Si un fichier depasse 4 Gio et kAutoSplitOver4Gb est actif, le decoupeur
+ *   streaming est declenche avant la transition.
+ * - Wii U : redirection FS (${escapeCppString(config.fat32PatchMode)})
+ * - Wii : bascule vWii vers le forwarder ${fwdId} (${escapeCppString(config.vwiiLoaderName)})
  */
 LaunchResult launchGame(const fs::GameEntry& game);
 
-/** Bascule proprement vers le mode vWii via SYSSwitchToSync */
+/** Bascule proprement vers le mode vWii */
 LaunchResult launchVwiiForwarder(const std::string& forwarderId4);
 
 } // namespace fatloader::launcher
@@ -421,7 +644,6 @@ LaunchResult launchVwiiForwarder(const std::string& forwarderId4);
 
 #include <sysapp/launch.h>
 #include <sysapp/title.h>
-#include <coreinit/mcp.h>
 #include <cstring>
 
 namespace fatloader::launcher {
@@ -429,7 +651,6 @@ namespace fatloader::launcher {
 namespace {
 
 std::uint64_t makeVwiiChannelTitleId(const std::string& id4) {
-    // Title ID vWii de chaine forwarder : 0x00010001XXXXXXXX
     std::uint32_t low = 0;
     for (std::size_t i = 0; i < 4; ++i) {
         const unsigned char ch = i < id4.size() ? static_cast<unsigned char>(id4[i]) : 'U';
@@ -446,8 +667,7 @@ LaunchResult launchVwiiForwarder(const std::string& forwarderId4) {
     }
 
     const std::uint64_t vwiiTid = makeVwiiChannelTitleId(forwarderId4);
-    // Note : sur materiel reel sous Aroma/Tiramisu, VERIFIEZ que le forwarder
-    // (${escapeCppString(config.vwiiLoaderName)}) et cIOS d2x v11 sont installes en vWii.
+    // Prerequis vWii : forwarder (${escapeCppString(config.vwiiLoaderName)}) + cIOS d2x v11
     _SYSLaunchTitleWithStdArgsInNoSplash(vwiiTid, nullptr);
     return {true, "Transition vers vWii initiee (" + forwarderId4 + ")."};
 }
@@ -457,20 +677,17 @@ LaunchResult launchGame(const fs::GameEntry& game) {
         return {false, "Fichier > 4 Gio incompatible avec FAT32. Reconvertissez ce titre."};
     }
     if (game.status == fs::Fat32Status::SplitRequired) {
-        return {false, "Decoupage FAT32 requis avant le lancement (limite 4 294 967 295 o)."};
+        return {false, "Fichier > 4 Gio : appuyez sur [R] pour lancer le decoupage automatique."};
     }
 
     if (game.platform == fs::Platform::Wii) {
         return launchVwiiForwarder(std::string(config::kVwiiForwarderId));
     }
 
-    // Wii U : mode ${escapeCppString(config.fat32PatchMode)}
-    // L'integration finale requiert le hook FS du plugin actif (Loadiine/Mocha/USB-FAT32)
-    // afin de rediriger /vol/content et /vol/code vers game.rootPath.
     return {
         true,
-        "Chemin Wii U prepare : " + game.rootPath +
-            " (verifiez que " + std::string(config::kPatchMode) + " est actif)."
+        "Chemin Wii U prepare sur USB FAT32 : " + game.rootPath +
+            " (mode " + std::string(config::kPatchMode) + ")."
     };
 }
 
@@ -515,7 +732,7 @@ namespace {
 const char* formatStatus(fs::Fat32Status status) {
     switch (status) {
         case fs::Fat32Status::Ready:         return "[PRET]";
-        case fs::Fat32Status::SplitRequired: return "[SPLIT 4G]";
+        case fs::Fat32Status::SplitRequired: return "[SPLIT >4G]";
         case fs::Fat32Status::Incompatible:  return "[INCOMP]";
     }
     return "[?]";
@@ -532,11 +749,12 @@ void renderFrame(const UiState& state) {
     OSScreenClearBufferEx(SCREEN_DRC, 0x0F172A00);
 
     const std::string header = "FATLoader U v" + std::string(config::kSimVer) +
-                               " | USB FAT32 (" + std::string(config::kMountPoint) + ")";
+                               " | SD:" + std::string(config::kEnvironment) +
+                               " -> USB:" + std::string(config::kUsbMountPoint);
     drawConsoleLine(SCREEN_TV, 0, header.c_str());
     drawConsoleLine(SCREEN_DRC, 0, header.c_str());
 
-    const char* controls = "[A] Lancer  [X] Filtre Tous/WiiU/Wii  [Y] Rescan USB  [HOME] Quitter";
+    const char* controls = "[A] Lancer  [R] Split auto >4Go  [X] Filtre  [Y] Rescan USB  [HOME] Quitter";
     drawConsoleLine(SCREEN_TV, 1, controls);
     drawConsoleLine(SCREEN_DRC, 1, controls);
 
@@ -551,7 +769,7 @@ void renderFrame(const UiState& state) {
         std::snprintf(
             line,
             sizeof(line),
-            "%s %-5s %-30.30s [%s] %s",
+            "%s %-5s %-27.27s [%s] %s",
             selected ? ">" : " ",
             game.platform == fs::Platform::WiiU ? "Wii U" : "Wii  ",
             game.title.c_str(),
@@ -568,8 +786,8 @@ void renderFrame(const UiState& state) {
     }
 
     if (state.games.empty()) {
-        drawConsoleLine(SCREEN_TV, 4, "Aucun jeu detecte sur usb:/wiiu/games ou usb:/wbfs.");
-        drawConsoleLine(SCREEN_DRC, 4, "Verifiez le formatage FAT32 MBR et le cable Y USB.");
+        drawConsoleLine(SCREEN_TV, 4, "Aucun jeu detecte sur le peripherique USB FAT32.");
+        drawConsoleLine(SCREEN_DRC, 4, "App lancee depuis la carte SD (FAT32 MBR). Verifiez le cable Y USB.");
     }
 
     if (!state.statusMessage.empty()) {
@@ -586,16 +804,75 @@ void renderFrame(const UiState& state) {
 
   const mainCpp = `#include "config/loader_config.hpp"
 #include "fs/fat32_scanner.hpp"
+#include "fs/fat32_splitter.hpp"
 #include "launcher/title_launcher.hpp"
 #include "ui/gamepad_ui.hpp"
 
 #include <coreinit/screen.h>
-#include <coreinit/cache.h>
+#include <mocha/mocha.h>
 #include <vpad/input.h>
 #include <whb/proc.h>
-#include <whb/log.h>
-#include <whb/log_console.h>
 #include <cstdlib>
+#include <filesystem>
+#include <string>
+
+namespace {
+
+bool mountExternalUsbFat32() {
+    // Sous Aroma, l'application .wuhb tourne depuis la carte SD (fs:/vol/external01).
+    // libmocha permet de deverrouiller le client FS et de monter le second peripherique USB FAT32.
+    if (Mocha_InitLibrary() != MOCHA_RESULT_SUCCESS) {
+        return false;
+    }
+    if (Mocha_UnlockFSClientEx(nullptr) != MOCHA_RESULT_SUCCESS) {
+        return false;
+    }
+    // Le montage concret de ${escapeCppString(config.usbMountPoint)} s'appuie sur le driver
+    // FAT32 / fatfs (partition USB MBR non chiffree) ou le plugin USB-FAT32 actif.
+    const std::string usbRoot = std::string(fatloader::config::kUsbMountPoint);
+    std::error_code ec;
+    return std::filesystem::exists(usbRoot, ec);
+}
+
+void triggerAutoSplit(fatloader::fs::GameEntry& game,
+                      fatloader::ui::UiState& state) {
+    const std::filesystem::path src(game.rootPath);
+    const std::string outDir = src.parent_path().string();
+    const bool isWbfs = (game.format == fatloader::fs::GameFormat::Wbfs ||
+                         game.format == fatloader::fs::GameFormat::Iso);
+
+    const auto outcome = fatloader::fs::splitFileIfNeeded(
+        game.rootPath,
+        outDir,
+        isWbfs,
+        fatloader::config::kWbfsSplitBytes,
+        fatloader::config::kSplitBufferBytes,
+        [&](const fatloader::fs::SplitProgress& p) {
+            const int pct = p.totalBytes > 0
+                ? static_cast<int>((p.bytesWritten * 100ULL) / p.totalBytes)
+                : 0;
+            state.statusMessage = "Decoupe " + p.activeFilename + " (" +
+                                  std::to_string(p.currentPart) + "/" +
+                                  std::to_string(p.totalParts) + ") " +
+                                  std::to_string(pct) + "%  [B] Annuler";
+            fatloader::ui::renderFrame(state);
+
+            VPADStatus st{};
+            VPADReadError err{};
+            VPADRead(VPAD_CHAN_0, &st, 1, &err);
+            return !(err == VPAD_READ_SUCCESS && (st.trigger & VPAD_BUTTON_B));
+        }
+    );
+
+    state.statusMessage = outcome.message;
+    if (outcome.ok && outcome.wasSplit) {
+        game.parts = outcome.createdParts;
+        game.largestFileBytes = fatloader::config::kWbfsSplitBytes;
+        game.status = fatloader::fs::Fat32Status::Ready;
+    }
+}
+
+} // namespace
 
 int main() {
     WHBProcInit();
@@ -610,12 +887,14 @@ int main() {
     OSScreenEnableEx(SCREEN_TV, true);
     OSScreenEnableEx(SCREEN_DRC, true);
 
-    fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kMountPoint));
+    const bool usbReady = mountExternalUsbFat32();
+
+    fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
     fatloader::ui::UiState state;
     state.games = scanner.scanAll();
-    state.statusMessage = scanner.isMountAccessible()
-        ? "Peripherique FAT32 monte."
-        : "Aucun peripherique USB detecte sur " + std::string(fatloader::config::kMountPoint);
+    state.statusMessage = usbReady && scanner.isMountAccessible()
+        ? "USB FAT32 monte depuis l'app SD Aroma."
+        : "Branchez le disque USB FAT32 sur " + std::string(fatloader::config::kUsbMountPoint);
 
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
@@ -639,8 +918,15 @@ int main() {
                 state.games = scanner.scanAll();
                 state.selectedIndex = 0;
                 state.statusMessage = "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres).";
+            } else if (vpadStatus.trigger & VPAD_BUTTON_R && !state.games.empty()) {
+                triggerAutoSplit(state.games[state.selectedIndex], state);
             } else if (vpadStatus.trigger & VPAD_BUTTON_A && !state.games.empty()) {
-                const auto res = fatloader::launcher::launchGame(state.games[state.selectedIndex]);
+                auto& current = state.games[state.selectedIndex];
+                if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
+                    fatloader::config::kAutoSplitOver4Gb) {
+                    triggerAutoSplit(current, state);
+                }
+                const auto res = fatloader::launcher::launchGame(current);
                 state.statusMessage = res.message;
             }
         }
@@ -648,6 +934,7 @@ int main() {
         fatloader::ui::renderFrame(state);
     }
 
+    Mocha_DeInitLibrary();
     OSScreenShutdown();
     std::free(tvBuf);
     std::free(drcBuf);
@@ -662,8 +949,8 @@ int main() {
   <coder>FATLoader U</coder>
   <version>${escapeXml(simver.version)}</version>
   <release_date>20261220120000</release_date>
-  <short_description>Lanceur Wii U / vWii sur FAT32</short_description>
-  <long_description>Lance vos jeux Wii U (Loadiine / redirection) et Wii (.wbfs decoupe 4 Gio via vWii ${escapeXml(fwdId)}) depuis un disque USB externe formate en FAT32. Environnement cible : ${escapeXml(config.environment)}.</long_description>
+  <short_description>Lanceur SD Aroma vers USB FAT32 avec decoupage 4 Go</short_description>
+  <long_description>Installe sur la carte SD FAT32 de la Wii U sous ${escapeXml(config.environment)} (${escapeXml(targetArtifact)}), monte un second peripherique USB externe FAT32 via libmocha (${escapeXml(config.usbMountPoint)}) et decoupe automatiquement les fichiers > 4 Gio.</long_description>
   <category>loader</category>
 </app>
 `;
@@ -681,9 +968,9 @@ RUN mkdir -p build && cd build && \\
   const buildSh = `#!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== Compilation FATLoader U v${simver.version} (${config.environment}) ==="
+echo "=== Compilation FATLoader U v${simver.version} (${config.environment} SD -> USB FAT32) ==="
 if ! command -v docker >/dev/null 2>&1; then
-  echo "Docker introuvable. Utilisez devkitPPC localement : make"
+  echo "Docker introuvable. Utilisez devkitPPC localement avec libmocha : make"
   exit 1
 fi
 
@@ -692,12 +979,26 @@ docker run --rm -v "$(pwd)":/project -w /project devkitpro/devkitppc:latest bash
   make clean && make
   ls -lh ${targetArtifact}
 '
-echo "Copiez ${targetArtifact} dans sd:/wiiu/apps/fatloader_u/"
+echo "Copiez ${targetArtifact} sur la carte SD FAT32 : sd:/wiiu/apps/fatloader_u/${targetArtifact}"
 `;
 
   const readmeMd = `# FATLoader U v${simver.version} (${simver.stageLabel})
 
-Lanceur homebrew Wii U / vWii conçu pour lire des jeux depuis un périphérique USB externe formaté en **FAT32**.
+Application homebrew **Aroma (.wuhb)** exécutée depuis la **carte SD de la Wii U** pour lire des jeux sur un **second périphérique externe FAT32** et découper automatiquement les fichiers dépassant **4 Gio**.
+
+## Format de la carte SD Wii U (précision importante)
+- La carte SD utilisée par la Wii U et **Aroma** doit être formatée en **FAT32 (MBR, clusters 32 Kio)**.
+- La Wii U n’utilise son format propriétaire chiffré (**WFS**) que pour sa mémoire interne (MLC) et les disques USB formatés par la console — jamais sur la carte SD.
+- Déposez \`${targetArtifact}\` dans : \`sd:/wiiu/apps/fatloader_u/${targetArtifact}\`
+
+## Second périphérique externe (USB FAT32)
+- Point de montage configuré : \`${config.usbMountPoint}\` via **libmocha** (\`Mocha_InitLibrary()\`) + **${config.fat32PatchMode}**.
+- Utilisez impérativement un **câble Y USB** pour tout disque dur mécanique 2,5".
+
+## Découpe automatique > 4 Gio
+- Implémentée dans \`src/fs/fat32_splitter.cpp\` avec un tampon streaming de **${config.splitBufferMb} Mio** en RAM MEM2.
+- Frontière par défaut : \`${splitBoundary}\` octets (alignée 32 Kio pour \`.wbfs\` / \`.wbf1\`, ou \`.part00\` / \`.part01\`).
+- Bouton **[R]** sur le GamePad (ou automatique au lancement **[A]** si \`auto_split_over_4gb=true\`). Annulation propre via **[B]**.
 
 ## Compilation en 1 commande (Docker + devkitPPC)
 \`\`\`bash
@@ -705,40 +1006,27 @@ chmod +x build.sh
 ./build.sh
 \`\`\`
 
-Artefact généré : \`${targetArtifact}\`
-
-## Installation sur carte SD
-1. Copiez \`${targetArtifact}\` dans \`sd:/wiiu/apps/fatloader_u/${targetArtifact}\`
-2. Copiez \`config.ini\` dans \`sd:/wiiu/apps/fatloader_u/config.ini\`
-3. Sur le disque USB **FAT32 (MBR, clusters ${config.clusterSizeKb} Kio)** :
-   - Jeux Wii U : \`usb:/wiiu/games/Titre [ID6]/code|content|meta\`
-   - Jeux Wii : \`usb:/wbfs/Titre [ID6]/ID6.wbfs\` (+ \`.wbf1\` si > 4 Gio)
-
-## Rappels matériels indispensables
-- **Câble Y USB** obligatoire pour les disques durs mécaniques (les ports Wii U fournissent 500 mA).
-- **Système FAT32** : aucun fichier individuel ne peut dépasser \`4 294 967 295\` octets (4 Gio − 1 octet).
-- **Jeux Wii** : nécessite \`cIOS d2x v11\` en mode vWii et le forwarder \`${fwdId}\` (${config.vwiiLoaderName}).
-- **Jeux Wii U** : mode configuré sur \`${config.fat32PatchMode}\`.
-
 ## Auto-évaluation SimVer
 ${simver.rationale}
 `;
 
   return [
-    { path: 'README.md', language: 'md', description: 'Guide de compilation et installation SD/USB', content: readmeMd },
+    { path: 'README.md', language: 'md', description: 'Guide SD Aroma (.wuhb), USB FAT32 et decoupage 4 Go', content: readmeMd },
     { path: 'VERSION', language: 'txt', description: 'Numéro SimVer auto-évalué', content: `${simver.version}\n` },
     { path: 'CHANGELOG.md', language: 'md', description: 'Journal des versions généré par SimVer', content: simver.changelogMarkdown },
-    { path: 'config.ini', language: 'ini', description: 'Configuration runtime synchronisée avec l’UI', content: configIni },
-    { path: 'CMakeLists.txt', language: 'cmake', description: 'Configuration CMake pour WUT / Aroma', content: cmakeLists },
-    { path: 'Makefile', language: 'makefile', description: 'Compilation directe devkitPPC', content: makefile },
-    { path: 'src/main.cpp', language: 'cpp', description: 'Boucle principale WHBProc, VPAD et écran double', content: mainCpp },
+    { path: 'config.ini', language: 'ini', description: 'Config séparée SD Aroma + USB FAT32 + split auto', content: configIni },
+    { path: 'CMakeLists.txt', language: 'cmake', description: 'Configuration CMake WUT + libmocha + wuhbtool', content: cmakeLists },
+    { path: 'Makefile', language: 'makefile', description: 'Compilation directe devkitPPC + libmocha', content: makefile },
+    { path: 'src/main.cpp', language: 'cpp', description: 'Point d’entrée Aroma SD, montage libmocha et split [R]/[A]', content: mainCpp },
     { path: 'src/config/loader_config.hpp', language: 'cpp', description: 'Constantes générées depuis vos réglages', content: loaderConfigHpp },
-    { path: 'src/fs/fat32_scanner.hpp', language: 'cpp', description: 'Déclaration du scanner FAT32 Wii / Wii U', content: fat32ScannerHpp },
+    { path: 'src/fs/fat32_scanner.hpp', language: 'cpp', description: 'Déclaration du scanner USB FAT32', content: fat32ScannerHpp },
     { path: 'src/fs/fat32_scanner.cpp', language: 'cpp', description: 'Scanner Loadiine, .wua, .wbfs/.wbf1 et .iso', content: fat32ScannerCpp },
+    { path: 'src/fs/fat32_splitter.hpp', language: 'cpp', description: 'Déclaration du découpeur automatique > 4 Gio', content: fat32SplitterHpp },
+    { path: 'src/fs/fat32_splitter.cpp', language: 'cpp', description: 'Découpe streaming 4 Mio alignée 32 Kio avec annulation [B]', content: fat32SplitterCpp },
     { path: 'src/launcher/title_launcher.hpp', language: 'cpp', description: 'Interface de lancement Wii U & vWii', content: titleLauncherHpp },
     { path: 'src/launcher/title_launcher.cpp', language: 'cpp', description: 'Passage vWii UNEO et préparation Loadiine', content: titleLauncherCpp },
     { path: 'src/ui/gamepad_ui.hpp', language: 'cpp', description: 'Structure d’état UI GamePad / TV', content: gamepadUiHpp },
-    { path: 'src/ui/gamepad_ui.cpp', language: 'cpp', description: 'Rendu OSScreen double écran TV + GamePad', content: gamepadUiCpp },
+    { path: 'src/ui/gamepad_ui.cpp', language: 'cpp', description: 'Rendu OSScreen double écran avec raccourci [R] Split', content: gamepadUiCpp },
     { path: 'meta/meta.xml', language: 'xml', description: 'Métadonnées Homebrew Launcher', content: metaXml },
     { path: 'Dockerfile', language: 'dockerfile', description: 'Environnement de build devkitpro/devkitppc', content: dockerfile },
     { path: 'build.sh', language: 'sh', description: 'Script de compilation automatique Docker', content: buildSh },

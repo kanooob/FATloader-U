@@ -33,12 +33,17 @@ export interface GameEntry {
 }
 
 export interface LoaderConfig {
-  usbMountPoint: 'fs:/vol/external01' | 'usb01:/' | 'sd:/';
+  /** SD card mount used by Aroma (.wuhb lives on sd:/wiiu/apps/fatloader_u/) */
+  sdMountPoint: 'fs:/vol/external01';
+  /** Secondary external USB FAT32 device mounted via libmocha / fatfs */
+  usbMountPoint: 'usb_fat32:/' | 'usb01:/' | 'storage_usb01:/';
   vwiiForwarderId: string;
   vwiiLoaderName: 'USB Loader GX' | 'WiiFlow Lite' | 'Configurable USB Loader';
   environment: 'Aroma' | 'Tiramisu';
-  fat32PatchMode: 'ISFShax + USB-FAT32' | 'Mocha + Loadiine Redirect' | 'vWii Only (cIOS d2x v11)';
+  fat32PatchMode: 'libmocha + fatfs (USB FAT32)' | 'ISFShax + USB-FAT32' | 'Mocha + Loadiine Redirect' | 'vWii Only (cIOS d2x v11)';
   splitSizeMode: '4gib-aligned' | '2gib-safe';
+  autoSplitOnOver4Gb: boolean;
+  splitBufferMb: 2 | 4 | 8;
   videoMode: 'Auto' | '1080p' | '720p' | '480p (vWii)';
   gamepadMirror: boolean;
   autoBootLast: boolean;

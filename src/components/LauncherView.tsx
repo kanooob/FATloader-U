@@ -31,6 +31,7 @@ interface LauncherViewProps {
   onDeleteGame: (id: string) => void;
   onImportGames: (games: GameEntry[]) => void;
   onOpenDiagnostics: (game: GameEntry) => void;
+  onAutoSplitGame: (game: GameEntry) => void;
   onResetLibrary: () => void;
 }
 
@@ -44,6 +45,7 @@ export function LauncherView({
   onDeleteGame,
   onImportGames,
   onOpenDiagnostics,
+  onAutoSplitGame,
   onResetLibrary,
 }: LauncherViewProps) {
   const [filter, setFilter] = useState<'all' | Platform>('all');
@@ -117,17 +119,17 @@ export function LauncherView({
         <div className="grid items-stretch lg:grid-cols-12">
           <div className="flex flex-col justify-center p-6 sm:p-8 lg:col-span-7">
             <p className="text-xs font-medium text-[#007BA1]">
-              Lanceur externe FAT32
+              SD {config.environment} (.wuhb · FAT32)
               <span aria-hidden="true"> · </span>
-              {config.environment}
+              USB externe {config.usbMountPoint}
               <span aria-hidden="true"> · </span>
-              vWii ({config.vwiiForwarderId})
+              Split auto &gt; 4 Gio
             </p>
             <h1 className="font-display mt-2 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl [text-wrap:balance]">
-              Vos jeux Wii et Wii U depuis un disque USB FAT32
+              Application Aroma sur carte SD vers vos jeux en USB FAT32
             </h1>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-slate-600 sm:text-[15px]">
-              Gérez vos répertoires Loadiine (<span className="font-mono text-xs">usb:/wiiu/games</span>) et vos images Wii WBFS (<span className="font-mono text-xs">usb:/wbfs</span>), contrôlez la limite physique de 4 Gio, puis exportez le projet homebrew C++ compilable en <span className="font-mono text-xs">.wuhb</span>.
+              Déployée en <span className="font-mono text-xs">.wuhb</span> sur la carte SD FAT32 de la Wii U, l’application accède à un second périphérique USB externe FAT32 via <span className="font-mono text-xs">libmocha</span> et découpe automatiquement tout fichier supérieur à 4 Gio.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
@@ -423,10 +425,35 @@ export function LauncherView({
                 </dl>
 
                 <div className="mt-5 flex flex-col gap-2.5">
+                  {evaluateCompatibility(
+                    selectedGame.platform,
+                    selectedGame.format,
+                    selectedGame.largestFileBytes,
+                    selectedGame.splitParts.length
+                  ) === 'split_required' && (
+                    <button
+                      type="button"
+                      onClick={() => onAutoSplitGame(selectedGame)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#007BA1] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap"
+                    >
+                      <Scissors className="h-4 w-4" aria-hidden="true" />
+                      Découper automatiquement (4 Gio)
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onLaunchGame(selectedGame)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#007BA1] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap"
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                      evaluateCompatibility(
+                        selectedGame.platform,
+                        selectedGame.format,
+                        selectedGame.largestFileBytes,
+                        selectedGame.splitParts.length
+                      ) === 'split_required'
+                        ? 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                        : 'bg-[#007BA1] text-white hover:bg-[#006687]'
+                    }`}
                   >
                     <Play className="h-4 w-4" aria-hidden="true" />
                     Lancer sur {selectedGame.platform === 'wiiu' ? 'Wii U' : 'vWii'}
@@ -439,7 +466,7 @@ export function LauncherView({
                       className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
-                      Calculer le split
+                      Simulateur split
                     </button>
                     <button
                       type="button"

@@ -17,6 +17,7 @@ import {
 import type { GameEntry, LoaderConfig, NavSection, SimVerCriterion } from './types';
 import { DEFAULT_CONFIG, SEED_GAMES } from './data/seedGames';
 import { DEFAULT_SIMVER_CRITERIA, evaluateSimVer } from './utils/simver';
+import { applyAutoSplitToGame } from './utils/fat32';
 import { generateHomebrewProject } from './utils/homebrewGenerator';
 import { triggerZipDownload } from './utils/zipBuilder';
 import { LauncherView } from './components/LauncherView';
@@ -28,8 +29,8 @@ import { LaunchModal } from './components/LaunchModal';
 import { AddGameModal } from './components/AddGameModal';
 
 const STORAGE_GAMES_KEY = 'fatloader_u_games_v1';
-const STORAGE_CONFIG_KEY = 'fatloader_u_config_v1';
-const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v1';
+const STORAGE_CONFIG_KEY = 'fatloader_u_config_v2';
+const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v2';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof HardDrive }> = [
   { id: 'launcher', label: 'Bibliothèque', icon: HardDrive },
@@ -54,7 +55,10 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [games, setGames] = useState<GameEntry[]>(() => loadFromStorage(STORAGE_GAMES_KEY, SEED_GAMES));
-  const [config, setConfig] = useState<LoaderConfig>(() => loadFromStorage(STORAGE_CONFIG_KEY, DEFAULT_CONFIG));
+  const [config, setConfig] = useState<LoaderConfig>(() => ({
+    ...DEFAULT_CONFIG,
+    ...loadFromStorage<Partial<LoaderConfig>>(STORAGE_CONFIG_KEY, DEFAULT_CONFIG),
+  }));
   const [simverCriteria, setSimverCriteria] = useState<SimVerCriterion[]>(() =>
     loadFromStorage(STORAGE_SIMVER_KEY, DEFAULT_SIMVER_CRITERIA)
   );
@@ -148,6 +152,18 @@ export default function App() {
     setActiveNav('diagnostics');
   };
 
+  const handleAutoSplitGame = (game: GameEntry): GameEntry => {
+    const updated = applyAutoSplitToGame(game, config.splitSizeMode, config.clusterSizeKb);
+    setGames((prev) => prev.map((g) => (g.id === game.id ? updated : g)));
+    if (launchingGame?.id === game.id) {
+      setLaunchingGame(updated);
+    }
+    showToast(
+      `« ${updated.title} » découpé en ${updated.splitParts.length} segments FAT32 (${updated.splitParts.join(', ')}).`
+    );
+    return updated;
+  };
+
   const handleToggleCriterion = (id: string) => {
     setSimverCriteria((prev) =>
       prev.map((c) => (c.id === id ? { ...c, passed: !c.passed } : c))
@@ -221,13 +237,15 @@ export default function App() {
         </nav>
 
         <div className="border-t border-slate-200 p-5 text-xs text-slate-500">
-          <p className="font-medium text-slate-700">Projet C++ Wii U / vWii</p>
+          <p className="font-medium text-slate-700">SD {config.environment} → USB FAT32</p>
           <p className="mt-1 tabular-nums">
             SimVer v{simverEvaluation.version}
             <span aria-hidden="true"> · </span>
             {simverEvaluation.stageLabel}
           </p>
-          <p className="mt-0.5">{config.environment} · FAT32</p>
+          <p className="mt-0.5">
+            {config.autoSplitOnOver4Gb ? 'Split auto > 4 Gio' : 'Split manuel'}
+          </p>
         </div>
       </aside>
 
@@ -274,9 +292,10 @@ export default function App() {
               onDeleteGame={handleDeleteGame}
               onImportGames={handleImportGames}
               onOpenDiagnostics={handleOpenDiagnostics}
+              onAutoSplitGame={handleAutoSplitGame}
               onResetLibrary={() => {
                 setGames(SEED_GAMES);
-                setSelectedGameId(SEED_GAMES[0]?.id ?? null);
+                setSelectedGameId(null);
                 showToast('Bibliothèque d’exemple restaurée.');
               }}
             />
@@ -330,6 +349,7 @@ export default function App() {
         config={config}
         onClose={() => setLaunchingGame(null)}
         onOpenDiagnostics={handleOpenDiagnostics}
+        onAutoSplitGame={handleAutoSplitGame}
       />
 
       <AddGameModal

@@ -17,10 +17,10 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            Configuration de FATLoader U
+            Configuration SD Aroma &amp; USB FAT32
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-600">
-            Chaque modification met automatiquement à jour <span className="font-mono text-xs">config.ini</span> et <span className="font-mono text-xs">src/config/loader_config.hpp</span> dans le projet C++ exporté.
+            Chaque modification régénère automatiquement <span className="font-mono text-xs">config.ini</span> et <span className="font-mono text-xs">src/config/loader_config.hpp</span> dans le projet C++ exporté.
           </p>
         </div>
         <button
@@ -36,12 +36,21 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
           <h2 className="font-display text-base font-semibold text-slate-900">
-            Stockage externe FAT32
+            Carte SD (Aroma) &amp; périphérique USB FAT32
           </h2>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+            <p className="font-medium text-slate-800">
+              Carte SD de lancement ({config.environment})
+            </p>
+            <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+              {config.sdMountPoint} · sd:/wiiu/apps/fatloader_u/fatloader_u.{config.environment === 'Aroma' ? 'wuhb' : 'rpx'} (FAT32 MBR)
+            </p>
+          </div>
 
           <div>
             <label htmlFor="cfg-mount" className="mb-1.5 block text-sm font-medium text-slate-800">
-              Point de montage
+              Second périphérique USB externe (FAT32)
             </label>
             <select
               id="cfg-mount"
@@ -49,15 +58,15 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
               onChange={(e) => update('usbMountPoint', e.target.value as LoaderConfig['usbMountPoint'])}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
             >
-              <option value="fs:/vol/external01">fs:/vol/external01 (USB Wii U standard)</option>
-              <option value="usb01:/">usb01:/ (libfat / périphérique USB)</option>
-              <option value="sd:/">sd:/ (test depuis carte SD)</option>
+              <option value="usb_fat32:/">usb_fat32:/ (libmocha + fatfs)</option>
+              <option value="usb01:/">usb01:/ (libfat / port USB)</option>
+              <option value="storage_usb01:/">storage_usb01:/ (plugin USB-FAT32)</option>
             </select>
           </div>
 
           <div>
             <label htmlFor="cfg-patch" className="mb-1.5 block text-sm font-medium text-slate-800">
-              Mode de chargement Wii U sur FAT32
+              Mode d’accès USB FAT32 sous Wii U
             </label>
             <select
               id="cfg-patch"
@@ -65,7 +74,8 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
               onChange={(e) => update('fat32PatchMode', e.target.value as LoaderConfig['fat32PatchMode'])}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
             >
-              <option value="ISFShax + USB-FAT32">ISFShax + USB-FAT32 (recommandé)</option>
+              <option value="libmocha + fatfs (USB FAT32)">libmocha + fatfs (recommandé Aroma)</option>
+              <option value="ISFShax + USB-FAT32">ISFShax + USB-FAT32</option>
               <option value="Mocha + Loadiine Redirect">Mocha + Loadiine Redirect</option>
               <option value="vWii Only (cIOS d2x v11)">Mode vWii uniquement (jeux Wii)</option>
             </select>
@@ -88,7 +98,7 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
             </div>
             <div>
               <label htmlFor="cfg-cluster" className="mb-1.5 block text-sm font-medium text-slate-800">
-                Taille clusters
+                Clusters FAT32
               </label>
               <select
                 id="cfg-cluster"
@@ -105,8 +115,40 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
 
         <section className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
           <h2 className="font-display text-base font-semibold text-slate-900">
-            Transition vWii &amp; affichage
+            Découpage auto (&gt; 4 Gio) &amp; transition vWii
           </h2>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="cfg-split" className="mb-1.5 block text-sm font-medium text-slate-800">
+                Taille max segment
+              </label>
+              <select
+                id="cfg-split"
+                value={config.splitSizeMode}
+                onChange={(e) => update('splitSizeMode', e.target.value as LoaderConfig['splitSizeMode'])}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
+              >
+                <option value="4gib-aligned">4 Gio aligné 32 Kio</option>
+                <option value="2gib-safe">2 Gio (sécurisé)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="cfg-buffer" className="mb-1.5 block text-sm font-medium text-slate-800">
+                Tampon MEM2 (Wii U)
+              </label>
+              <select
+                id="cfg-buffer"
+                value={config.splitBufferMb}
+                onChange={(e) => update('splitBufferMb', Number(e.target.value) as 2 | 4 | 8)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
+              >
+                <option value={2}>2 Mio</option>
+                <option value={4}>4 Mio (recommandé)</option>
+                <option value={8}>8 Mio</option>
+              </select>
+            </div>
+          </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -148,42 +190,10 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="cfg-video" className="mb-1.5 block text-sm font-medium text-slate-800">
-                Mode vidéo
-              </label>
-              <select
-                id="cfg-video"
-                value={config.videoMode}
-                onChange={(e) => update('videoMode', e.target.value as LoaderConfig['videoMode'])}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
-              >
-                <option value="Auto">Automatique</option>
-                <option value="1080p">1080p (TV)</option>
-                <option value="720p">720p (TV)</option>
-                <option value="480p (vWii)">480p (vWii)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="cfg-split" className="mb-1.5 block text-sm font-medium text-slate-800">
-                Découpage WBFS
-              </label>
-              <select
-                id="cfg-split"
-                value={config.splitSizeMode}
-                onChange={(e) => update('splitSizeMode', e.target.value as LoaderConfig['splitSizeMode'])}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
-              >
-                <option value="4gib-aligned">4 Gio aligné 32 Kio</option>
-                <option value="2gib-safe">2 Gio (sécurisé)</option>
-              </select>
-            </div>
-          </div>
-
           <div className="space-y-3 border-t border-slate-100 pt-4">
             {(
               [
+                { key: 'autoSplitOnOver4Gb', label: 'Découper automatiquement tout fichier supérieur à 4 Gio' },
                 { key: 'gamepadMirror', label: 'Afficher le miroir sur l’écran du GamePad' },
                 { key: 'autoBootLast', label: 'Démarrer automatiquement le dernier jeu lancé' },
                 { key: 'enableDebugLog', label: 'Activer le journal de diagnostic sur carte SD' },

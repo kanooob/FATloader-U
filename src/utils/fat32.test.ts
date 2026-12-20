@@ -4,8 +4,10 @@ import {
   FAT32_MAX_FILE_BYTES,
   WBFS_SPLIT_4GIB_BYTES,
   GIB,
+  applyAutoSplitToGame,
   calculateFat32Split,
   evaluateCompatibility,
+  getSplitExtension,
   parseDirectoryFilesToGames,
   sanitizeFolderName,
   validateTitleId,
@@ -62,4 +64,37 @@ test('parseDirectoryFilesToGames groups split WBFS parts and Loadiine structures
   assert.ok(wiiu);
   assert.equal(wiiu.platform, 'wiiu');
   assert.equal(wiiu.format, 'loadiine');
+});
+
+test('applyAutoSplitToGame converts oversized Wii ISO into FAT32-ready WBFS split chunks', () => {
+  assert.equal(getSplitExtension('wbfs', 0), '.wbfs');
+  assert.equal(getSplitExtension('wbfs', 1), '.wbf1');
+  assert.equal(getSplitExtension('wua', 1), '.part01');
+
+  const dualLayer = Math.round(7.92 * GIB);
+  const split = applyAutoSplitToGame(
+    {
+      id: 't1',
+      title: 'Bataille des Îles',
+      platform: 'wii',
+      titleId: 'RBDP01',
+      region: 'EUR',
+      format: 'iso',
+      totalBytes: dualLayer,
+      largestFileBytes: dualLayer,
+      usbPath: 'usb:/games/Bataille des Iles [RBDP01]/game.iso',
+      splitParts: ['game.iso'],
+      year: 2008,
+      publisher: 'Test',
+      players: '1-4',
+    },
+    '4gib-aligned',
+    32
+  );
+
+  assert.equal(split.format, 'wbfs');
+  assert.deepEqual(split.splitParts, ['RBDP01.wbfs', 'RBDP01.wbf1']);
+  assert.equal(split.largestFileBytes, WBFS_SPLIT_4GIB_BYTES);
+  assert.equal(evaluateCompatibility(split.platform, split.format, split.largestFileBytes, split.splitParts.length), 'compatible');
+  assert.match(split.usbPath, /^usb:\/wbfs\//);
 });

@@ -8,6 +8,7 @@ interface LaunchModalProps {
   config: LoaderConfig;
   onClose: () => void;
   onOpenDiagnostics: (game: GameEntry) => void;
+  onAutoSplitGame: (game: GameEntry) => GameEntry;
 }
 
 interface BootStep {
@@ -16,7 +17,13 @@ interface BootStep {
   detail: string;
 }
 
-export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: LaunchModalProps) {
+export function LaunchModal({
+  game,
+  config,
+  onClose,
+  onOpenDiagnostics,
+  onAutoSplitGame,
+}: LaunchModalProps) {
   const [stepIndex, setStepIndex] = useState(0);
   const [running, setRunning] = useState(true);
 
@@ -29,42 +36,42 @@ export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: Launch
       ? [
           {
             code: '01',
-            label: `Vérification du montage FAT32`,
-            detail: `Ouverture de ${config.usbMountPoint} · clusters ${config.clusterSizeKb} Kio · lecture de ${game.usbPath}`,
+            label: `Exécution depuis la carte SD (${config.environment})`,
+            detail: `fatloader_u.${config.environment === 'Aroma' ? 'wuhb' : 'rpx'} chargé sur ${config.sdMountPoint} (FAT32 MBR)`,
           },
           {
             code: '02',
-            label: `Contrôle des segments WBFS`,
-            detail:
-              game.splitParts.length > 0
-                ? `${game.splitParts.length} fichier(s) validé(s) : ${game.splitParts.join(', ')}`
-                : `Taille totale ${formatBytes(game.totalBytes)}`,
+            label: `Montage USB FAT32 externe via libmocha`,
+            detail: `Ouverture de ${config.usbMountPoint} · lecture de ${game.usbPath}`,
           },
           {
             code: '03',
-            label: `Préparation de la bascule vWii`,
-            detail: `Génération du Title ID forwarder 00010001${game.platform === 'wii' ? config.vwiiForwarderId.toUpperCase().padEnd(4, 'U').slice(0, 4) : 'UNEO'} (${config.vwiiLoaderName})`,
+            label: `Contrôle des segments WBFS (≤ 4 Gio)`,
+            detail:
+              game.splitParts.length > 0
+                ? `${game.splitParts.length} segment(s) prêt(s) : ${game.splitParts.join(', ')}`
+                : `Taille totale ${formatBytes(game.totalBytes)}`,
           },
           {
             code: '04',
-            label: `Appel _SYSLaunchTitleWithStdArgsInNoSplash()`,
-            detail: `Redémarrage vers vWii · cIOS d2x v11 requis · sortie ${config.videoMode}`,
+            label: `Bascule vWii vers forwarder ${config.vwiiForwarderId}`,
+            detail: `Appel _SYSLaunchTitleWithStdArgsInNoSplash() · ${config.vwiiLoaderName} · cIOS d2x v11`,
           },
         ]
       : [
           {
             code: '01',
-            label: `Initialisation du périphérique USB FAT32`,
-            detail: `Montage ${config.usbMountPoint} via ${config.fat32PatchMode} (${config.environment})`,
+            label: `Exécution depuis la carte SD (${config.environment})`,
+            detail: `fatloader_u.${config.environment === 'Aroma' ? 'wuhb' : 'rpx'} chargé sur ${config.sdMountPoint} (FAT32 MBR)`,
           },
           {
             code: '02',
-            label: `Validation de la structure Wii U`,
-            detail: `Lecture de ${game.usbPath} · taille max fichier ${formatBytes(game.largestFileBytes)}`,
+            label: `Montage du second périphérique USB FAT32`,
+            detail: `${config.usbMountPoint} via ${config.fat32PatchMode} · fichier max ${formatBytes(game.largestFileBytes)}`,
           },
           {
             code: '03',
-            label: `Configuration de la redirection FS`,
+            label: `Redirection FS vers ${game.usbPath}`,
             detail: `Redirection virtuelle /vol/code et /vol/content vers le disque externe`,
           },
           {
@@ -120,7 +127,7 @@ export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: Launch
               Aperçu du lancement — {game.title}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Simulation de la séquence {game.platform === 'wiiu' ? 'Wii U' : 'vWii'} sur FAT32
+              SD {config.environment} → USB FAT32 ({config.usbMountPoint})
               <span aria-hidden="true"> · </span>
               <span className="font-mono tabular-nums">{game.titleId}</span>
             </p>
@@ -155,14 +162,14 @@ export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: Launch
                 <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
                 <div>
                   <p className="font-semibold text-white">
-                    Lancement bloqué : fichier supérieur à 4 Gio sur FAT32
+                    Fichier supérieur à 4 Gio détecté sur FAT32
                   </p>
                   <p className="mt-1 text-sm leading-relaxed text-slate-300">
                     Le fichier principal pèse{' '}
                     <span className="font-mono tabular-nums text-white">
                       {formatBytes(game.largestFileBytes)}
                     </span>
-                    , au-delà de la limite physique FAT32 (4 294 967 295 octets). Utilisez le calculateur de découpage pour préparer des segments compatibles.
+                    , au-delà de la limite physique FAT32 (4 294 967 295 octets). Lancez le découpage automatique aligné 32 Kio pour poursuivre.
                   </p>
                 </div>
               </div>
@@ -208,7 +215,30 @@ export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: Launch
           </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
-            {status !== 'compatible' ? (
+            {status === 'split_required' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAutoSplitGame(game);
+                  }}
+                  className="rounded-lg bg-[#007BA1] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap shrink-0"
+                >
+                  Découper automatiquement et relancer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = game;
+                    onClose();
+                    onOpenDiagnostics(current);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  Ouvrir le découpeur réel
+                </button>
+              </>
+            ) : status !== 'compatible' ? (
               <button
                 type="button"
                 onClick={() => {
@@ -218,7 +248,7 @@ export function LaunchModal({ game, config, onClose, onOpenDiagnostics }: Launch
                 }}
                 className="rounded-lg bg-[#007BA1] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap shrink-0"
               >
-                Ouvrir le calculateur 4 Gio
+                Ouvrir le diagnostic 4 Gio
               </button>
             ) : (
               <button

@@ -4,12 +4,15 @@ import { GIB, MIB } from '../utils/fat32';
 export const HERO_BANNER_IMAGE = '/src/assets/images/wiiu_hardware_banner_1797764427251.jpg';
 
 export const DEFAULT_CONFIG: LoaderConfig = {
-  usbMountPoint: 'fs:/vol/external01',
+  sdMountPoint: 'fs:/vol/external01',
+  usbMountPoint: 'usb_fat32:/',
   vwiiForwarderId: 'UNEO',
   vwiiLoaderName: 'USB Loader GX',
   environment: 'Aroma',
-  fat32PatchMode: 'ISFShax + USB-FAT32',
+  fat32PatchMode: 'libmocha + fatfs (USB FAT32)',
   splitSizeMode: '4gib-aligned',
+  autoSplitOnOver4Gb: true,
+  splitBufferMb: 4,
   videoMode: 'Auto',
   gamepadMirror: true,
   autoBootLast: false,
@@ -106,7 +109,7 @@ export const SEED_GAMES: GameEntry[] = [
     year: 2015,
     publisher: 'Exemple Démo Wii U',
     players: '1–2',
-    notes: 'Archive .wua monolithique de 6,8 Gio : dépasse la limite FAT32 de 4 Gio. Extraire en Loadiine via cdecrypt.',
+    notes: 'Archive .wua monolithique de 6,8 Gio : dépasse la limite FAT32 de 4 Gio. Découpez automatiquement ou extrayez en Loadiine via cdecrypt.',
   },
   {
     id: 'wii-arena-duel',
@@ -124,6 +127,6 @@ export const SEED_GAMES: GameEntry[] = [
     year: 2008,
     publisher: 'Exemple Démo vWii',
     players: '1–4',
-    notes: 'ISO Wii double couche (7,92 Gio) non découpée. Convertir et splitter en .wbfs / .wbf1 avec wit avant copie FAT32.',
+    notes: 'ISO Wii double couche (7,92 Gio) non découpée. Utilisez le découpage auto en .wbfs / .wbf1 aligné 32 Kio pour FAT32.',
   },
 ];

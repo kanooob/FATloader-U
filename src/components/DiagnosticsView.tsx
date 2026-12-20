@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, Copy, Info } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Check, CheckCircle2, Copy, Download, HardDrive, Info, Scissors } from 'lucide-react';
 import type { GameEntry, GameFormat, LoaderConfig } from '../types';
 import {
   FAT32_MAX_FILE_BYTES,
   GIB,
+  WBFS_SPLIT_2GIB_BYTES,
+  WBFS_SPLIT_4GIB_BYTES,
   calculateFat32Split,
   formatBytes,
+  getSplitExtension,
 } from '../utils/fat32';
 
 interface DiagnosticsViewProps {
@@ -16,19 +19,19 @@ interface DiagnosticsViewProps {
 
 const PREREQUISITES = [
   {
-    id: 'fat32-mbr',
-    title: 'Partition FAT32 en table MBR (clusters 32 Kio)',
-    detail: 'Windows limite le formatage FAT32 à 32 Go : utilisez GUIFormat, Rufus ou fat32format pour les disques plus grands.',
+    id: 'sd-aroma',
+    title: 'Carte SD Wii U formatée en FAT32 MBR (Aroma)',
+    detail: 'La Wii U n’utilise PAS son format chiffré (WFS) sur la carte SD : elle exige du FAT32 (clusters 32 Kio). Copiez fatloader_u.wuhb dans sd:/wiiu/apps/fatloader_u/.',
+  },
+  {
+    id: 'usb-fat32-mbr',
+    title: 'Second périphérique USB externe en FAT32 MBR',
+    detail: 'Distinct de la carte SD : formatez le disque externe en FAT32 (GUIFormat, Rufus ou fat32format au-delà de 32 Go) pour stocker /wiiu/games et /wbfs.',
   },
   {
     id: 'y-cable',
     title: 'Câble Y USB ou alimentation externe',
-    detail: 'Les ports USB de la Wii U ne fournissent que 500 mA. Un disque mécanique 2,5" sans câble Y peut décrocher pendant le chargement.',
-  },
-  {
-    id: 'wiiu-patch',
-    title: 'Correctif d’accès USB FAT32 sur Wii U',
-    detail: 'L’OS Wii U officiel exige un formatage chiffré propriétaire (WFS). La lecture FAT32 nécessite Aroma/Tiramisu + ISFShax/USB-FAT32 ou redirection Mocha.',
+    detail: 'Les ports USB de la Wii U ne fournissent que 500 mA. Un disque mécanique 2,5" sans câble Y peut décrocher pendant le découpage ou le chargement.',
   },
   {
     id: 'vwii-cios',
@@ -45,10 +48,14 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
   const [splitMode, setSplitMode] = useState<'4gib-aligned' | '2gib-safe'>(config.splitSizeMode);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
+  const [selectedLocalFile, setSelectedLocalFile] = useState<File | null>(null);
+  const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
+  const slicerInputRef = useRef<HTMLInputElement | null>(null);
+
   const [checkedPrereqs, setCheckedPrereqs] = useState<Record<string, boolean>>({
-    'fat32-mbr': true,
+    'sd-aroma': true,
+    'usb-fat32-mbr': false,
     'y-cable': false,
-    'wiiu-patch': false,
     'vwii-cios': false,
   });
 
@@ -70,6 +77,46 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
     [totalBytes, titleId, format, splitMode, clusterKb]
   );
 
+  const localFileSplitLimit =
+    splitMode === '2gib-safe' ? WBFS_SPLIT_2GIB_BYTES : WBFS_SPLIT_4GIB_BYTES;
+
+  const localFileChunks = useMemo(() => {
+    if (!selectedLocalFile) return [];
+    const count = Math.max(1, Math.ceil(selectedLocalFile.size / localFileSplitLimit));
+    const lowerName = selectedLocalFile.name.toLowerCase();
+    const detectedFormat: GameFormat = lowerName.endsWith('.wua')
+      ? 'wua'
+      : lowerName.endsWith('.iso')
+      ? 'iso'
+      : 'wbfs';
+    const stem = selectedLocalFile.name.replace(/\.[^.]+$/, '') || 'GAME';
+    return Array.from({ length: count }, (_, idx) => {
+      const start = idx * localFileSplitLimit;
+      const end = Math.min(selectedLocalFile.size, start + localFileSplitLimit);
+      return {
+        index: idx,
+        filename: `${stem}${getSplitExtension(detectedFormat, idx)}`,
+        start,
+        end,
+        bytes: end - start,
+      };
+    });
+  }, [selectedLocalFile, localFileSplitLimit]);
+
+  const handleDownloadSlice = (chunk: (typeof localFileChunks)[number]) => {
+    if (!selectedLocalFile) return;
+    const blob = selectedLocalFile.slice(chunk.start, chunk.end);
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = chunk.filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setSlicerMsg(`Segment « ${chunk.filename} » (${formatBytes(chunk.bytes)}) préparé au téléchargement.`);
+  };
+
   const handleCopyCmd = async () => {
     if (!calc.recommendedCommand) return;
     try {
@@ -87,23 +134,115 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
     <div className="space-y-8">
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-          Diagnostic FAT32 &amp; calculateur 4 Gio
+          Diagnostic FAT32 &amp; découpage 4 Gio
         </h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-600">
-          Simulez le découpage exact de vos images Wii / Wii U pour respecter la limite stricte de{' '}
+          Vérifiez l’architecture SD Aroma → USB FAT32, simulez vos segments alignés 32 Kio ou découpez directement un fichier local en segments inférieurs à{' '}
           <span className="font-mono font-medium text-slate-900 tabular-nums">
             {FAT32_MAX_FILE_BYTES.toLocaleString('fr-FR')} octets
-          </span>{' '}
-          du système FAT32.
+          </span>.
         </p>
       </div>
+
+      {/* SD Format Clarification */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex items-start gap-3">
+          <HardDrive className="mt-0.5 h-5 w-5 shrink-0 text-[#007BA1]" aria-hidden="true" />
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Quel format pour la carte SD Wii U (Aroma) ?
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+              La Wii U n’utilise son format chiffré propriétaire (<strong>WFS</strong>) que sur sa mémoire interne et sur un disque USB formaté par la console elle-même. La <strong>carte SD</strong> utilisée par la Wii U et <strong>Aroma</strong> doit obligatoirement être en <strong>FAT32 (MBR, clusters 32 Kio)</strong> : placez <span className="font-mono text-xs">fatloader_u.wuhb</span> dans <span className="font-mono text-xs">sd:/wiiu/apps/fatloader_u/</span>, puis branchez votre second périphérique externe FAT32 (<span className="font-mono text-xs">{config.usbMountPoint}</span>).
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Real Browser File Slicer */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900">
+              Découpeur réel de fichier local (&gt; 4 Gio)
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Sélectionnez un fichier <span className="font-mono text-xs">.wbfs</span>, <span className="font-mono text-xs">.iso</span> ou <span className="font-mono text-xs">.wua</span> sur votre ordinateur : le découpage s’exécute localement sans envoi sur Internet.
+            </p>
+          </div>
+          <div className="shrink-0">
+            <button
+              type="button"
+              onClick={() => slicerInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#007BA1] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap"
+            >
+              <Scissors className="h-4 w-4" aria-hidden="true" />
+              Choisir un fichier à découper
+            </button>
+            <input
+              ref={slicerInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] ?? null;
+                setSelectedLocalFile(file);
+                setSlicerMsg(null);
+              }}
+            />
+          </div>
+        </div>
+
+        {selectedLocalFile && (
+          <div className="mt-5 space-y-3 border-t border-slate-200 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="font-mono font-medium text-slate-900">{selectedLocalFile.name}</span>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {formatBytes(selectedLocalFile.size)} · {localFileChunks.length} segment(s)
+              </span>
+            </div>
+
+            {selectedLocalFile.size <= FAT32_MAX_FILE_BYTES && (
+              <p className="text-xs font-medium text-emerald-700">
+                Ce fichier est déjà ≤ 4 Gio : il peut être copié directement sur un disque FAT32 sans découpage.
+              </p>
+            )}
+
+            <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+              {localFileChunks.map((chunk) => (
+                <li key={chunk.filename} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                  <div>
+                    <p className="font-mono text-xs font-medium text-slate-900">{chunk.filename}</p>
+                    <p className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {formatBytes(chunk.bytes)} · {chunk.bytes.toLocaleString('fr-FR')} o
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSlice(chunk)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    Télécharger ce segment
+                  </button>
+                </li>
+              ))}
+            </ul>
+
+            {slicerMsg && (
+              <p className="text-xs font-medium text-[#007BA1]" role="status">
+                {slicerMsg}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Calculator Panel */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-5">
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Paramètres du fichier source
+              Simulateur de découpage
             </h2>
 
             <div className="grid grid-cols-2 gap-4">
@@ -308,7 +447,7 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
           <div className="flex items-center gap-2">
             <Info className="h-5 w-5 text-[#007BA1]" aria-hidden="true" />
             <h2 className="font-display text-base font-semibold text-slate-900">
-              Prérequis matériels Wii U / vWii sur FAT32
+              Prérequis matériels SD Aroma &amp; USB FAT32
             </h2>
           </div>
           <span className="font-mono text-xs text-slate-500 tabular-nums">
