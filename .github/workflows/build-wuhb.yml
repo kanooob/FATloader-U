@@ -8,28 +8,34 @@ on:
 jobs:
   build-wiiu:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitppc:latest
+    container: ghcr.io/wiiu-env/devkitppc:latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install libmocha (wiiu-env)
         run: |
-          if [ ! -f "$DEVKITPRO/wut/usr/include/mocha/mocha.h" ]; then
-            git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
-            make -C /tmp/libmocha -j$(nproc)
-            make -C /tmp/libmocha install
-            rm -rf /tmp/libmocha
-          fi
+          set -e
+          git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
+          make -C /tmp/libmocha -j$(nproc)
+          make -C /tmp/libmocha install
+          find "$DEVKITPRO" -name "mocha.h" -print
+          rm -rf /tmp/libmocha
 
       - name: Compile fatloader_u.wuhb with devkitPPC & WUT
         run: |
+          set -e
           mkdir -p build
           cd build
+          MOCHA_INC=$(dirname "$(find "$DEVKITPRO" -name "mocha.h" | head -n 1)")
+          MOCHA_DIR=$(dirname "$MOCHA_INC")
+          EXTRA_FLAGS="-I${MOCHA_DIR} -L${MOCHA_DIR}/lib"
           if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
-            powerpc-eabi-cmake ..
+            CXXFLAGS="$EXTRA_FLAGS" CFLAGS="$EXTRA_FLAGS" powerpc-eabi-cmake ..
           else
-            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" ..
+            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
+                  -DCMAKE_CXX_FLAGS="$EXTRA_FLAGS" \
+                  -DCMAKE_C_FLAGS="$EXTRA_FLAGS" ..
           fi
           make -j$(nproc)
           cp fatloader_u.wuhb ../
