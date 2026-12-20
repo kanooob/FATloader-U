@@ -1,0 +1,45 @@
+name: Build fatloader_u.wuhb (Wii U Aroma)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-wiiu:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libmocha (wiiu-env)
+        run: |
+          if [ ! -f "$DEVKITPRO/wut/usr/include/mocha/mocha.h" ]; then
+            git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
+            make -C /tmp/libmocha -j$(nproc)
+            make -C /tmp/libmocha install
+            rm -rf /tmp/libmocha
+          fi
+
+      - name: Compile fatloader_u.wuhb with devkitPPC & WUT
+        run: |
+          mkdir -p build
+          cd build
+          if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
+            powerpc-eabi-cmake ..
+          else
+            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" ..
+          fi
+          make -j$(nproc)
+          cp fatloader_u.wuhb ../
+          ls -lh ../fatloader_u.wuhb
+
+      - name: Upload fatloader_u.wuhb bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fatloader_u-sd-card
+          path: |
+            fatloader_u.wuhb
+            config.ini
+            meta/meta.xml
