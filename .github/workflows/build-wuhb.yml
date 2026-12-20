@@ -32,9 +32,11 @@ jobs:
           MOCHA_INC_DIR=$(dirname "$(dirname "$(find "$DEVKITPRO" -name "mocha.h" | head -n 1)")")
 
           cp -f "${MOCHA_LIB_DIR}/libmocha.a" "$DEVKITPRO/wut/lib/" 2>/dev/null || true
+          mkdir -p "$DEVKITPRO/wut/usr/lib"
+          cp -f "$(find "$DEVKITPRO" -name "libwut.a" | head -n 1)" "$DEVKITPRO/wut/usr/lib/"
 
           EXTRA_CFLAGS="-I${MOCHA_INC_DIR}"
-          EXTRA_LDFLAGS="-L${MOCHA_LIB_DIR}"
+          EXTRA_LDFLAGS="-L${MOCHA_LIB_DIR} -L$DEVKITPRO/wut/lib"
           if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
             CFLAGS="$EXTRA_CFLAGS" CXXFLAGS="$EXTRA_CFLAGS" LDFLAGS="$EXTRA_LDFLAGS" powerpc-eabi-cmake ..
           else
