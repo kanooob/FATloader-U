@@ -1,25 +1,10 @@
-name: Build fatloader_u.wuhb (Wii U Aroma)
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-jobs:
-  build-wiiu:
-    runs-on: ubuntu-latest
-    container: ghcr.io/wiiu-env/devkitppc:latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install libmocha (wiiu-env)
+- name: Install libmocha (wiiu-env)
         run: |
           set -e
           git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
           make -C /tmp/libmocha -j$(nproc)
           make -C /tmp/libmocha install
-          find "$DEVKITPRO" -name "mocha.h" -print
+          find "$DEVKITPRO" -name "libmocha.a" -print
           rm -rf /tmp/libmocha
 
       - name: Compile fatloader_u.wuhb with devkitPPC & WUT
@@ -27,25 +12,21 @@ jobs:
           set -e
           mkdir -p build
           cd build
-          MOCHA_INC=$(dirname "$(find "$DEVKITPRO" -name "mocha.h" | head -n 1)")
-          MOCHA_DIR=$(dirname "$MOCHA_INC")
-          EXTRA_FLAGS="-I${MOCHA_DIR} -L${MOCHA_DIR}/lib"
+          MOCHA_LIB_DIR=$(dirname "$(find "$DEVKITPRO" -name "libmocha.a" | head -n 1)")
+          MOCHA_INC_DIR=$(dirname "$(dirname "$(find "$DEVKITPRO" -name "mocha.h" | head -n 1)")")
+          # Optionnel : copier libmocha.a là où WUT s'attend à le voir
+          cp -f "${MOCHA_LIB_DIR}/libmocha.a" "$DEVKITPRO/wut/lib/" 2>/dev/null || true
+
+          EXTRA_CFLAGS="-I${MOCHA_INC_DIR}"
+          EXTRA_LDFLAGS="-L${MOCHA_LIB_DIR}"
           if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
-            CXXFLAGS="$EXTRA_FLAGS" CFLAGS="$EXTRA_FLAGS" powerpc-eabi-cmake ..
+            CFLAGS="$EXTRA_CFLAGS" CXXFLAGS="$EXTRA_CFLAGS" LDFLAGS="$EXTRA_LDFLAGS" powerpc-eabi-cmake ..
           else
             cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
-                  -DCMAKE_CXX_FLAGS="$EXTRA_FLAGS" \
-                  -DCMAKE_C_FLAGS="$EXTRA_FLAGS" ..
+                  -DCMAKE_C_FLAGS="$EXTRA_CFLAGS" \
+                  -DCMAKE_CXX_FLAGS="$EXTRA_CFLAGS" \
+                  -DCMAKE_EXE_LINKER_FLAGS="$EXTRA_LDFLAGS" ..
           fi
           make -j$(nproc)
           cp fatloader_u.wuhb ../
           ls -lh ../fatloader_u.wuhb
-
-      - name: Upload fatloader_u.wuhb bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: fatloader_u-sd-card
-          path: |
-            fatloader_u.wuhb
-            config.ini
-            meta/meta.xml
