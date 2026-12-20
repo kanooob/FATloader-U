@@ -93,14 +93,20 @@ target_link_libraries(fatloader_u PRIVATE
 
 wut_create_rpx(fatloader_u)
 
-${isAroma ? `wut_create_wuhb(fatloader_u
-  NAME "FATLoader U"
-  SHORTNAME "FATLoader U"
-  AUTHOR "Communaute Homebrew"
-  ICON \${CMAKE_SOURCE_DIR}/assets/icon.png
-  TVSPLASH \${CMAKE_SOURCE_DIR}/assets/splash_tv.png
-  DRCSPLASH \${CMAKE_SOURCE_DIR}/assets/splash_drc.png
-)` : `# Mode Tiramisu : deploie fatloader_u.rpx + meta/meta.xml dans sd:/wiiu/apps/fatloader_u/`}
+${isAroma ? `if(EXISTS "\${CMAKE_SOURCE_DIR}/assets/icon.png")
+  wut_create_wuhb(fatloader_u
+    NAME "FATLoader U"
+    SHORTNAME "FATLoader U"
+    AUTHOR "FATLoader U"
+    ICON \${CMAKE_SOURCE_DIR}/assets/icon.png
+  )
+else()
+  wut_create_wuhb(fatloader_u
+    NAME "FATLoader U"
+    SHORTNAME "FATLoader U"
+    AUTHOR "FATLoader U"
+  )
+endif()` : `# Mode Tiramisu : deploie fatloader_u.rpx + meta/meta.xml dans sd:/wiiu/apps/fatloader_u/`}
 `;
 
   const makefile = `# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v${simver.version})
@@ -820,11 +826,8 @@ namespace {
 
 bool mountExternalUsbFat32() {
     // Sous Aroma, l'application .wuhb tourne depuis la carte SD (fs:/vol/external01).
-    // libmocha permet de deverrouiller le client FS et de monter le second peripherique USB FAT32.
+    // libmocha initialise le canal d'acces etendue pour monter le second peripherique USB FAT32.
     if (Mocha_InitLibrary() != MOCHA_RESULT_SUCCESS) {
-        return false;
-    }
-    if (Mocha_UnlockFSClientEx(nullptr) != MOCHA_RESULT_SUCCESS) {
         return false;
     }
     // Le montage concret de ${escapeCppString(config.usbMountPoint)} s'appuie sur le driver
@@ -957,6 +960,11 @@ int main() {
 
   const dockerfile = `FROM devkitpro/devkitppc:latest
 
+RUN git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha && \\
+    make -C /tmp/libmocha && \\
+    make -C /tmp/libmocha install && \\
+    rm -rf /tmp/libmocha
+
 WORKDIR /project
 COPY . /project
 
@@ -965,31 +973,96 @@ RUN mkdir -p build && cd build && \\
     make -j$(nproc)
 `;
 
+  const githubWorkflowYml = `name: Build ${targetArtifact} (Wii U ${config.environment})
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-wiiu:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libmocha (wiiu-env)
+        run: |
+          if [ ! -f "$DEVKITPRO/wut/usr/include/mocha/mocha.h" ]; then
+            git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
+            make -C /tmp/libmocha -j$(nproc)
+            make -C /tmp/libmocha install
+            rm -rf /tmp/libmocha
+          fi
+
+      - name: Compile ${targetArtifact} with devkitPPC & WUT
+        run: |
+          mkdir -p build
+          cd build
+          if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
+            powerpc-eabi-cmake ..
+          else
+            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" ..
+          fi
+          make -j$(nproc)
+          cp ${targetArtifact} ../
+          ls -lh ../${targetArtifact}
+
+      - name: Upload ${targetArtifact} bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fatloader_u-sd-card
+          path: |
+            ${targetArtifact}
+            config.ini
+            meta/meta.xml
+`;
+
   const buildSh = `#!/usr/bin/env bash
 set -euo pipefail
 
 echo "=== Compilation FATLoader U v${simver.version} (${config.environment} SD -> USB FAT32) ==="
 if ! command -v docker >/dev/null 2>&1; then
-  echo "Docker introuvable. Utilisez devkitPPC localement avec libmocha : make"
+  echo "Docker introuvable. Utilisez GitHub Actions (.github/workflows/build-wuhb.yml) ou devkitPPC local avec libmocha."
   exit 1
 fi
 
-docker run --rm -v "$(pwd)":/project -w /project devkitpro/devkitppc:latest bash -lc '
-  set -e
-  make clean && make
-  ls -lh ${targetArtifact}
+docker build -t fatloader-u-builder .
+docker run --rm -v "$(pwd)":/out fatloader-u-builder bash -lc '
+  cp /project/build/${targetArtifact} /out/${targetArtifact}
+  ls -lh /out/${targetArtifact}
 '
-echo "Copiez ${targetArtifact} sur la carte SD FAT32 : sd:/wiiu/apps/fatloader_u/${targetArtifact}"
+echo ""
+echo "IMPORTANT : copiez UNIQUEMENT les fichiers suivants sur la carte SD FAT32 (pas les fichiers .cpp) :"
+echo "  - sd:/wiiu/apps/fatloader_u/${targetArtifact}"
+echo "  - sd:/wiiu/apps/fatloader_u/config.ini"
 `;
 
   const readmeMd = `# FATLoader U v${simver.version} (${simver.stageLabel})
 
-Application homebrew **Aroma (.wuhb)** exécutée depuis la **carte SD de la Wii U** pour lire des jeux sur un **second périphérique externe FAT32** et découper automatiquement les fichiers dépassant **4 Gio**.
+Application homebrew **${config.environment} (${targetArtifact})** exécutée depuis la **carte SD de la Wii U** pour lire des jeux sur un **second périphérique externe FAT32** et découper automatiquement les fichiers dépassant **4 Gio**.
 
-## Format de la carte SD Wii U (précision importante)
+> **Important :** ce dépôt contient du **code source C++**. Copier ce dossier tel quel sur la carte SD **ne fait apparaître aucune application** sur la Wii U. Compilez d’abord \`${targetArtifact}\` avec l’une des deux options ci-dessous.
+
+## Option 1 — Compiler sans rien installer (GitHub Actions)
+1. Créez un dépôt vide sur GitHub et importez tout le contenu de ce dossier (y compris \`.github/workflows/build-wuhb.yml\`).
+2. Ouvrez l’onglet **Actions** : la compilation \`devkitpro/devkitppc\` + \`libmocha\` démarre automatiquement.
+3. Téléchargez l’artefact **\`fatloader_u-sd-card\`** et extrayez son contenu dans \`sd:/wiiu/apps/fatloader_u/\`.
+
+## Option 2 — Compiler localement (Docker)
+\`\`\`bash
+chmod +x build.sh
+./build.sh
+\`\`\`
+
+## Installation finale sur la carte SD Wii U (FAT32 MBR)
 - La carte SD utilisée par la Wii U et **Aroma** doit être formatée en **FAT32 (MBR, clusters 32 Kio)**.
 - La Wii U n’utilise son format propriétaire chiffré (**WFS**) que pour sa mémoire interne (MLC) et les disques USB formatés par la console — jamais sur la carte SD.
-- Déposez \`${targetArtifact}\` dans : \`sd:/wiiu/apps/fatloader_u/${targetArtifact}\`
+- Déposez **uniquement** :
+  - \`sd:/wiiu/apps/fatloader_u/${targetArtifact}\`
+  - \`sd:/wiiu/apps/fatloader_u/config.ini\`
 
 ## Second périphérique externe (USB FAT32)
 - Point de montage configuré : \`${config.usbMountPoint}\` via **libmocha** (\`Mocha_InitLibrary()\`) + **${config.fat32PatchMode}**.
@@ -1000,18 +1073,13 @@ Application homebrew **Aroma (.wuhb)** exécutée depuis la **carte SD de la Wii
 - Frontière par défaut : \`${splitBoundary}\` octets (alignée 32 Kio pour \`.wbfs\` / \`.wbf1\`, ou \`.part00\` / \`.part01\`).
 - Bouton **[R]** sur le GamePad (ou automatique au lancement **[A]** si \`auto_split_over_4gb=true\`). Annulation propre via **[B]**.
 
-## Compilation en 1 commande (Docker + devkitPPC)
-\`\`\`bash
-chmod +x build.sh
-./build.sh
-\`\`\`
-
 ## Auto-évaluation SimVer
 ${simver.rationale}
 `;
 
   return [
-    { path: 'README.md', language: 'md', description: 'Guide SD Aroma (.wuhb), USB FAT32 et decoupage 4 Go', content: readmeMd },
+    { path: 'README.md', language: 'md', description: 'Guide compilation .wuhb, SD Aroma, USB FAT32 et découpage 4 Go', content: readmeMd },
+    { path: '.github/workflows/build-wuhb.yml', language: 'txt', description: 'Compilation cloud automatique en ' + targetArtifact + ' via GitHub Actions', content: githubWorkflowYml },
     { path: 'VERSION', language: 'txt', description: 'Numéro SimVer auto-évalué', content: `${simver.version}\n` },
     { path: 'CHANGELOG.md', language: 'md', description: 'Journal des versions généré par SimVer', content: simver.changelogMarkdown },
     { path: 'config.ini', language: 'ini', description: 'Config séparée SD Aroma + USB FAT32 + split auto', content: configIni },
@@ -1028,7 +1096,7 @@ ${simver.rationale}
     { path: 'src/ui/gamepad_ui.hpp', language: 'cpp', description: 'Structure d’état UI GamePad / TV', content: gamepadUiHpp },
     { path: 'src/ui/gamepad_ui.cpp', language: 'cpp', description: 'Rendu OSScreen double écran avec raccourci [R] Split', content: gamepadUiCpp },
     { path: 'meta/meta.xml', language: 'xml', description: 'Métadonnées Homebrew Launcher', content: metaXml },
-    { path: 'Dockerfile', language: 'dockerfile', description: 'Environnement de build devkitpro/devkitppc', content: dockerfile },
+    { path: 'Dockerfile', language: 'dockerfile', description: 'Environnement de build devkitpro/devkitppc + libmocha', content: dockerfile },
     { path: 'build.sh', language: 'sh', description: 'Script de compilation automatique Docker', content: buildSh },
   ];
 }

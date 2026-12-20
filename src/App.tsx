@@ -27,10 +27,11 @@ import { ConfigView } from './components/ConfigView';
 import { SimVerView } from './components/SimVerView';
 import { LaunchModal } from './components/LaunchModal';
 import { AddGameModal } from './components/AddGameModal';
+import { ExportGuideModal } from './components/ExportGuideModal';
 
 const STORAGE_GAMES_KEY = 'fatloader_u_games_v1';
 const STORAGE_CONFIG_KEY = 'fatloader_u_config_v2';
-const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v2';
+const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v3';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof HardDrive }> = [
   { id: 'launcher', label: 'Bibliothèque', icon: HardDrive },
@@ -66,6 +67,7 @@ export default function App() {
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [launchingGame, setLaunchingGame] = useState<GameEntry | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [exportGuideOpen, setExportGuideOpen] = useState(false);
   const [diagnosticsPrefill, setDiagnosticsPrefill] = useState<GameEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -116,7 +118,8 @@ export default function App() {
       `${folder}.zip`,
       homebrewFiles.map((f) => ({ path: `${folder}/${f.path}`, content: f.content }))
     );
-    showToast(`Archive ${folder}.zip téléchargée (${homebrewFiles.length} fichiers).`);
+    setExportGuideOpen(true);
+    showToast(`Code source ${folder}.zip téléchargé (${homebrewFiles.length} fichiers).`);
   };
 
   const handleAddGame = (game: GameEntry) => {
@@ -275,8 +278,8 @@ export default function App() {
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0 sm:text-sm"
           >
             <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">Exporter le projet .wuhb</span>
-            <span className="sm:hidden">Export ZIP</span>
+            <span className="hidden sm:inline">Exporter le code (ZIP)</span>
+            <span className="sm:hidden">Code ZIP</span>
           </button>
         </header>
 
@@ -356,6 +359,14 @@ export default function App() {
         open={addModalOpen}
         onClose={() => setAddModalOpen(false)}
         onAdd={handleAddGame}
+      />
+
+      <ExportGuideModal
+        open={exportGuideOpen}
+        version={simverEvaluation.version}
+        environment={config.environment}
+        onClose={() => setExportGuideOpen(false)}
+        onViewSource={() => setActiveNav('source')}
       />
 
       {/* Lightweight Action Toast */}

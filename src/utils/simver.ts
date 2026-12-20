@@ -98,6 +98,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'github-actions-wuhb-ci',
+    category: 'packaging',
+    label: 'Workflow GitHub Actions + assets CMake optionnels (.wuhb)',
+    detail: 'Compilation cloud automatique en fatloader_u.wuhb via devkitpro/devkitppc sans installer Docker localement.',
+    weight: 'minor',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'config-persistence',
     category: 'packaging',
     label: 'Synchronisation config.ini ↔ code généré',

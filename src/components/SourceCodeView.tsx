@@ -48,8 +48,14 @@ export function SourceCodeView({ files, version, environment, onExportZip }: Sou
           className="inline-flex w-fit items-center gap-2 rounded-lg bg-[#007BA1] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#006687] whitespace-nowrap shrink-0"
         >
           <Download className="h-4 w-4" aria-hidden="true" />
-          Télécharger le projet (.zip)
+          Télécharger le code source (.zip)
         </button>
+      </div>
+
+      <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-5 py-3.5 text-sm text-amber-950">
+        <strong>Important :</strong> ce ZIP contient du <strong>code source C++</strong> à compiler en{' '}
+        <span className="font-mono text-xs">{environment === 'Aroma' ? 'fatloader_u.wuhb' : 'fatloader_u.rpx'}</span>{' '}
+        (via <strong>GitHub Actions</strong> grâce au fichier <span className="font-mono text-xs">.github/workflows/build-wuhb.yml</span> ou via Docker <span className="font-mono text-xs">./build.sh</span>). Copier les fichiers <span className="font-mono text-xs">.cpp</span> tels quels sur la carte SD ne fait apparaître aucune application dans Aroma.
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -57,7 +63,7 @@ export function SourceCodeView({ files, version, environment, onExportZip }: Sou
           {/* File tree */}
           <nav
             aria-label="Arborescence du projet C++"
-            className="border-b border-slate-200 bg-slate-50/70 p-3 lg:w-72 lg:shrink-0 lg:border-b-0 lg:border-r"
+            className="border-b border-slate-200 bg-slate-50/70 p-3 lg:w-80 lg:shrink-0 lg:border-b-0 lg:border-r"
           >
             <p className="px-3 py-2 text-xs font-semibold text-slate-500">
               {files.length} fichiers générés
@@ -136,7 +142,10 @@ export function SourceCodeView({ files, version, environment, onExportZip }: Sou
           Compiler le binaire {environment === 'Aroma' ? 'fatloader_u.wuhb' : 'fatloader_u.rpx'}
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Extrayez l’archive ZIP sur votre ordinateur puis exécutez le script Docker pour compiler avec <span className="font-mono text-xs">devkitpro/devkitppc</span> sans rien installer d’autre :
+          <strong>Option 1 (sans Docker) :</strong> importez le dossier extrait dans un dépôt GitHub ; le workflow <span className="font-mono text-xs">.github/workflows/build-wuhb.yml</span> compile automatiquement <span className="font-mono text-xs">{environment === 'Aroma' ? 'fatloader_u.wuhb' : 'fatloader_u.rpx'}</span> avec <span className="font-mono text-xs">devkitpro/devkitppc</span> et <span className="font-mono text-xs">libmocha</span>.
+        </p>
+        <p className="mt-2 text-sm text-slate-600">
+          <strong>Option 2 (avec Docker) :</strong> extrayez l’archive ZIP sur votre ordinateur puis lancez :
         </p>
         <div className="mt-3 overflow-x-auto rounded-lg bg-[#0F172A] px-4 py-3 font-mono text-xs text-slate-100">
           unzip fatloader-u-v{version}.zip &amp;&amp; cd fatloader-u-v{version} &amp;&amp; chmod +x build.sh &amp;&amp; ./build.sh
