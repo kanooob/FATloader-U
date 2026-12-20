@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  FAT32_MAX_FILE_BYTES,
+  WBFS_SPLIT_4GIB_BYTES,
+  GIB,
+  calculateFat32Split,
+  evaluateCompatibility,
+  parseDirectoryFilesToGames,
+  sanitizeFolderName,
+  validateTitleId,
+} from './fat32';
+
+test('validateTitleId enforces Wii 6-char and Wii U 6-char or 16-hex formats', () => {
+  assert.equal(validateTitleId('RMCE01', 'wii').valid, true);
+  assert.equal(validateTitleId('RMCE', 'wii').valid, false);
+  assert.equal(validateTitleId('ASCP01', 'wiiu').valid, true);
+  assert.equal(validateTitleId('00050000101C9500', 'wiiu').valid, true);
+  assert.equal(validateTitleId('BAD', 'wiiu').valid, false);
+});
+
+test('sanitizeFolderName strips accents and keeps bracketed Title ID', () => {
+  assert.equal(sanitizeFolderName('Chroniques de la Vallée!', 'cvep01'), 'Chroniques de la Vallee [CVEP01]');
+});
+
+test('evaluateCompatibility enforces FAT32 4 GiB limit accurately', () => {
+  assert.equal(evaluateCompatibility('wii', 'wbfs', FAT32_MAX_FILE_BYTES, 1), 'compatible');
+  assert.equal(evaluateCompatibility('wii', 'wbfs', FAT32_MAX_FILE_BYTES + 1, 2), 'compatible');
+  assert.equal(evaluateCompatibility('wii', 'wbfs', FAT32_MAX_FILE_BYTES + 1, 1), 'split_required');
+  assert.equal(evaluateCompatibility('wiiu', 'loadiine', FAT32_MAX_FILE_BYTES + 1024, 1), 'incompatible');
+  assert.equal(evaluateCompatibility('wii', 'iso', 7.92 * GIB, 1), 'split_required');
+});
+
+test('calculateFat32Split computes 32 KiB-aligned WBFS chunks for dual-layer Wii DVD', () => {
+  const dualLayer = Math.round(7.92 * GIB);
+  const res = calculateFat32Split(dualLayer, 'RBDP01', 'wbfs', '4gib-aligned', 32);
+  assert.equal(res.needsSplit, true);
+  assert.equal(res.chunkCount, 2);
+  assert.equal(res.chunks[0].filename, 'RBDP01.wbfs');
+  assert.equal(res.chunks[0].bytes, WBFS_SPLIT_4GIB_BYTES);
+  assert.equal(res.chunks[1].filename, 'RBDP01.wbf1');
+  assert.equal(res.chunks[0].bytes + res.chunks[1].bytes, dualLayer);
+  assert.equal(res.chunks[0].bytes % (32 * 1024), 0);
+});
+
+test('parseDirectoryFilesToGames groups split WBFS parts and Loadiine structures', () => {
+  const games = parseDirectoryFilesToGames([
+    { relativePath: 'wbfs/Nebula Odyssey [RNBP01]/RNBP01.wbfs', size: WBFS_SPLIT_4GIB_BYTES },
+    { relativePath: 'wbfs/Nebula Odyssey [RNBP01]/RNBP01.wbf1', size: 400_000_000 },
+    { relativePath: 'wiiu/games/Sky Kart [ASCP01]/code/turbo.rpx', size: 120_000_000 },
+    { relativePath: 'wiiu/games/Sky Kart [ASCP01]/meta/meta.xml', size: 2_048 },
+  ]);
+
+  assert.equal(games.length, 2);
+  const wii = games.find((g) => g.titleId === 'RNBP01');
+  assert.ok(wii);
+  assert.equal(wii.platform, 'wii');
+  assert.deepEqual(wii.splitParts, ['RNBP01.wbf1', 'RNBP01.wbfs']);
+  assert.equal(wii.totalBytes, WBFS_SPLIT_4GIB_BYTES + 400_000_000);
+
+  const wiiu = games.find((g) => g.titleId === 'ASCP01');
+  assert.ok(wiiu);
+  assert.equal(wiiu.platform, 'wiiu');
+  assert.equal(wiiu.format, 'loadiine');
+});

@@ -1,0 +1,6 @@
+{
+  "name": "FATLoader U",
+  "description": "Studio et lanceur homebrew Wii U / vWii pour exécuter des jeux depuis un périphérique externe FAT32, avec générateur de projet C++ WUT/Aroma, diagnostic de découpage 4 Gio et versioning SimVer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
