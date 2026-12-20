@@ -1,9 +1,25 @@
-- name: Install libmocha (wiiu-env)
+name: Build fatloader_u.wuhb (Wii U Aroma)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-wiiu:
+    runs-on: ubuntu-latest
+    container: ghcr.io/wiiu-env/devkitppc:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install libmocha (wiiu-env)
         run: |
           set -e
           git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
           make -C /tmp/libmocha -j$(nproc)
           make -C /tmp/libmocha install
+          find "$DEVKITPRO" -name "mocha.h" -print
           find "$DEVKITPRO" -name "libmocha.a" -print
           rm -rf /tmp/libmocha
 
@@ -14,7 +30,7 @@
           cd build
           MOCHA_LIB_DIR=$(dirname "$(find "$DEVKITPRO" -name "libmocha.a" | head -n 1)")
           MOCHA_INC_DIR=$(dirname "$(dirname "$(find "$DEVKITPRO" -name "mocha.h" | head -n 1)")")
-          # Optionnel : copier libmocha.a là où WUT s'attend à le voir
+
           cp -f "${MOCHA_LIB_DIR}/libmocha.a" "$DEVKITPRO/wut/lib/" 2>/dev/null || true
 
           EXTRA_CFLAGS="-I${MOCHA_INC_DIR}"
@@ -30,3 +46,12 @@
           make -j$(nproc)
           cp fatloader_u.wuhb ../
           ls -lh ../fatloader_u.wuhb
+
+      - name: Upload fatloader_u.wuhb bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fatloader_u-sd-card
+          path: |
+            fatloader_u.wuhb
+            config.ini
+            meta/meta.xml
