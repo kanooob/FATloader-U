@@ -5,7 +5,7 @@
 namespace fatloader::config {
 
 inline constexpr std::string_view kAppName         = "FATLoader U";
-inline constexpr std::string_view kSimVer          = "0.11.1";
+inline constexpr std::string_view kSimVer          = "0.11.2";
 inline constexpr std::string_view kSimVerStage     = "Bêta pré-console";
 inline constexpr std::string_view kEnvironment     = "Aroma";
 

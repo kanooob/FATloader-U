@@ -71,8 +71,8 @@ int main() {
     WHBProcInit();
 
     OSScreenInit();
-    const std::size_t tvSize  = OSScreenGetBufferSizeEx(SCREEN_TV);
-    const std::size_t drcSize = OSScreenGetBufferSizeEx(SCREEN_DRC);
+    const std::size_t tvSize  = (OSScreenGetBufferSizeEx(SCREEN_TV) + 0xFF) & ~static_cast<std::size_t>(0xFF);
+    const std::size_t drcSize = (OSScreenGetBufferSizeEx(SCREEN_DRC) + 0xFF) & ~static_cast<std::size_t>(0xFF);
     void* tvBuf  = std::aligned_alloc(0x100, tvSize);
     void* drcBuf = std::aligned_alloc(0x100, drcSize);
     OSScreenSetBufferEx(SCREEN_TV, tvBuf);

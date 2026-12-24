@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(fatloader_u VERSION 0.11.1 LANGUAGES C CXX)
+project(fatloader_u VERSION 0.11.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,6 +7,36 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT DEFINED ENV{DEVKITPRO})
   message(FATAL_ERROR "DEVKITPRO non defini. Utilisez ./build.sh ou l'image Docker devkitpro/devkitppc.")
 endif()
+
+if(DEFINED ENV{WUT_ROOT} AND NOT "$ENV{WUT_ROOT}" STREQUAL "")
+  set(WUT_ROOT "$ENV{WUT_ROOT}")
+else()
+  set(WUT_ROOT "$ENV{DEVKITPRO}/wut")
+endif()
+set(PORTLIBS_WIIU "$ENV{DEVKITPRO}/portlibs/wiiu")
+
+find_path(MOCHA_INCLUDE_DIR mocha/mocha.h
+  HINTS
+    "${WUT_ROOT}/usr/include"
+    "${WUT_ROOT}/include"
+    "${PORTLIBS_WIIU}/include"
+  NO_CMAKE_FIND_ROOT_PATH
+)
+
+find_library(MOCHA_LIBRARY mocha
+  HINTS
+    "${WUT_ROOT}/usr/lib"
+    "${WUT_ROOT}/lib"
+    "${PORTLIBS_WIIU}/lib"
+  NO_CMAKE_FIND_ROOT_PATH
+)
+
+if(NOT MOCHA_INCLUDE_DIR OR NOT MOCHA_LIBRARY)
+  message(FATAL_ERROR "libmocha introuvable (mocha/mocha.h ou libmocha.a). Verifiez WUT_ROOT=${WUT_ROOT}.")
+endif()
+
+message(STATUS "libmocha headers : ${MOCHA_INCLUDE_DIR}")
+message(STATUS "libmocha library : ${MOCHA_LIBRARY}")
 
 add_executable(fatloader_u
   src/main.cpp
@@ -16,11 +46,24 @@ add_executable(fatloader_u
   src/ui/gamepad_ui.cpp
 )
 
-target_include_directories(fatloader_u PRIVATE src)
+target_include_directories(fatloader_u PRIVATE
+  src
+  "${MOCHA_INCLUDE_DIR}"
+  "${WUT_ROOT}/usr/include"
+  "${WUT_ROOT}/include"
+  "${PORTLIBS_WIIU}/include"
+)
 
+target_link_directories(fatloader_u PRIVATE
+  "${WUT_ROOT}/usr/lib"
+  "${WUT_ROOT}/lib"
+  "${PORTLIBS_WIIU}/lib"
+)
+
+# Ordre crucial pour GNU ld : libmocha depend de libwut
 target_link_libraries(fatloader_u PRIVATE
+  "${MOCHA_LIBRARY}"
   wut
-  mocha
   m
 )
 

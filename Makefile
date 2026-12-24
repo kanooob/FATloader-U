@@ -1,4 +1,4 @@
-# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v0.11.1)
+# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v0.11.2)
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Definissez DEVKITPRO dans votre environnement (ex: export DEVKITPRO=/opt/devkitpro)")
 endif
@@ -8,6 +8,7 @@ include $(DEVKITPRO)/wut/share/wut_rules
 TARGET      := fatloader_u
 SOURCES     := src src/fs src/launcher src/ui
 INCLUDES    := src
+LIBDIRS     := $(WUT_ROOT)/usr $(PORTLIBS)
 CFLAGS      := -O2 -Wall -Wextra $(MACHDEP)
 CXXFLAGS    := $(CFLAGS) -std=gnu++20
 LIBS        := -lmocha -lwut -lm
