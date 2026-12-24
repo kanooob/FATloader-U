@@ -75,6 +75,36 @@ if(NOT DEFINED ENV{DEVKITPRO})
   message(FATAL_ERROR "DEVKITPRO non defini. Utilisez ./build.sh ou l'image Docker devkitpro/devkitppc.")
 endif()
 
+if(DEFINED ENV{WUT_ROOT} AND NOT "$ENV{WUT_ROOT}" STREQUAL "")
+  set(WUT_ROOT "$ENV{WUT_ROOT}")
+else()
+  set(WUT_ROOT "$ENV{DEVKITPRO}/wut")
+endif()
+set(PORTLIBS_WIIU "$ENV{DEVKITPRO}/portlibs/wiiu")
+
+find_path(MOCHA_INCLUDE_DIR mocha/mocha.h
+  HINTS
+    "\${WUT_ROOT}/usr/include"
+    "\${WUT_ROOT}/include"
+    "\${PORTLIBS_WIIU}/include"
+  NO_CMAKE_FIND_ROOT_PATH
+)
+
+find_library(MOCHA_LIBRARY mocha
+  HINTS
+    "\${WUT_ROOT}/usr/lib"
+    "\${WUT_ROOT}/lib"
+    "\${PORTLIBS_WIIU}/lib"
+  NO_CMAKE_FIND_ROOT_PATH
+)
+
+if(NOT MOCHA_INCLUDE_DIR OR NOT MOCHA_LIBRARY)
+  message(FATAL_ERROR "libmocha introuvable (mocha/mocha.h ou libmocha.a). Verifiez WUT_ROOT=\${WUT_ROOT}.")
+endif()
+
+message(STATUS "libmocha headers : \${MOCHA_INCLUDE_DIR}")
+message(STATUS "libmocha library : \${MOCHA_LIBRARY}")
+
 add_executable(fatloader_u
   src/main.cpp
   src/fs/fat32_scanner.cpp
@@ -83,11 +113,24 @@ add_executable(fatloader_u
   src/ui/gamepad_ui.cpp
 )
 
-target_include_directories(fatloader_u PRIVATE src)
+target_include_directories(fatloader_u PRIVATE
+  src
+  "\${MOCHA_INCLUDE_DIR}"
+  "\${WUT_ROOT}/usr/include"
+  "\${WUT_ROOT}/include"
+  "\${PORTLIBS_WIIU}/include"
+)
 
+target_link_directories(fatloader_u PRIVATE
+  "\${WUT_ROOT}/usr/lib"
+  "\${WUT_ROOT}/lib"
+  "\${PORTLIBS_WIIU}/lib"
+)
+
+# Ordre crucial pour GNU ld : libmocha depend de libwut
 target_link_libraries(fatloader_u PRIVATE
+  "\${MOCHA_LIBRARY}"
   wut
-  mocha
   m
 )
 
@@ -119,6 +162,7 @@ include $(DEVKITPRO)/wut/share/wut_rules
 TARGET      := fatloader_u
 SOURCES     := src src/fs src/launcher src/ui
 INCLUDES    := src
+LIBDIRS     := $(WUT_ROOT)/usr $(PORTLIBS)
 CFLAGS      := -O2 -Wall -Wextra $(MACHDEP)
 CXXFLAGS    := $(CFLAGS) -std=gnu++20
 LIBS        := -lmocha -lwut -lm
@@ -881,8 +925,8 @@ int main() {
     WHBProcInit();
 
     OSScreenInit();
-    const std::size_t tvSize  = OSScreenGetBufferSizeEx(SCREEN_TV);
-    const std::size_t drcSize = OSScreenGetBufferSizeEx(SCREEN_DRC);
+    const std::size_t tvSize  = (OSScreenGetBufferSizeEx(SCREEN_TV) + 0xFF) & ~static_cast<std::size_t>(0xFF);
+    const std::size_t drcSize = (OSScreenGetBufferSizeEx(SCREEN_DRC) + 0xFF) & ~static_cast<std::size_t>(0xFF);
     void* tvBuf  = std::aligned_alloc(0x100, tvSize);
     void* drcBuf = std::aligned_alloc(0x100, drcSize);
     OSScreenSetBufferEx(SCREEN_TV, tvBuf);
@@ -960,16 +1004,19 @@ int main() {
 
   const dockerfile = `FROM devkitpro/devkitppc:latest
 
+ENV WUT_ROOT=/opt/devkitpro/wut
+
 RUN git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha && \\
-    make -C /tmp/libmocha && \\
+    make -C /tmp/libmocha -j$(nproc) && \\
     make -C /tmp/libmocha install && \\
-    rm -rf /tmp/libmocha
+    rm -rf /tmp/libmocha && \\
+    find /opt/devkitpro -name "mocha.h" -o -name "libmocha.a"
 
 WORKDIR /project
 COPY . /project
 
 RUN mkdir -p build && cd build && \\
-    /opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake .. || cmake -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/WiiU.cmake .. && \\
+    (command -v powerpc-eabi-cmake >/dev/null 2>&1 && powerpc-eabi-cmake .. || cmake -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/WiiU.cmake ..) && \\
     make -j$(nproc)
 `;
 
@@ -990,21 +1037,27 @@ jobs:
 
       - name: Install libmocha (wiiu-env)
         run: |
-          if [ ! -f "$DEVKITPRO/wut/usr/include/mocha/mocha.h" ]; then
+          export WUT_ROOT="\${WUT_ROOT:-$DEVKITPRO/wut}"
+          if [ ! -f "$WUT_ROOT/usr/include/mocha/mocha.h" ] && [ ! -f "$DEVKITPRO/portlibs/wiiu/include/mocha/mocha.h" ]; then
+            rm -rf /tmp/libmocha
             git clone --depth 1 https://github.com/wiiu-env/libmocha.git /tmp/libmocha
             make -C /tmp/libmocha -j$(nproc)
             make -C /tmp/libmocha install
             rm -rf /tmp/libmocha
           fi
+          echo "=== Verification de libmocha ==="
+          find "$DEVKITPRO" \\( -name "mocha.h" -o -name "libmocha.a" \\) -print
 
       - name: Compile ${targetArtifact} with devkitPPC & WUT
         run: |
+          export WUT_ROOT="\${WUT_ROOT:-$DEVKITPRO/wut}"
+          rm -rf build
           mkdir -p build
           cd build
           if command -v powerpc-eabi-cmake >/dev/null 2>&1; then
-            powerpc-eabi-cmake ..
+            powerpc-eabi-cmake -DWUT_ROOT="$WUT_ROOT" ..
           else
-            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" ..
+            cmake -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" -DWUT_ROOT="$WUT_ROOT" ..
           fi
           make -j$(nproc)
           cp ${targetArtifact} ../

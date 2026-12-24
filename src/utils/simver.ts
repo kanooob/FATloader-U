@@ -125,6 +125,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'cmake-libmocha-paths',
+    category: 'packaging',
+    label: 'Correctif chemins CMake/Makefile libmocha & ordre de link',
+    detail: 'Ajout explicite de $WUT_ROOT/usr/include et lib, find_path/find_library, et link mocha avant wut pour GNU ld.',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',

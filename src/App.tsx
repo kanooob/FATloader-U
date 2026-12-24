@@ -31,7 +31,7 @@ import { ExportGuideModal } from './components/ExportGuideModal';
 
 const STORAGE_GAMES_KEY = 'fatloader_u_games_v1';
 const STORAGE_CONFIG_KEY = 'fatloader_u_config_v2';
-const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v3';
+const STORAGE_SIMVER_KEY = 'fatloader_u_simver_v4';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof HardDrive }> = [
   { id: 'launcher', label: 'Bibliothèque', icon: HardDrive },
