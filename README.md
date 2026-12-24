@@ -1,4 +1,4 @@
-# FATLoader U v0.11.3 (Bêta pré-console)
+# FATLoader U v0.11.4 (Bêta pré-console)
 
 Application homebrew **Aroma (fatloader_u.wuhb)** exécutée depuis la **carte SD de la Wii U** pour lire des jeux sur un **second périphérique externe FAT32** et découper automatiquement les fichiers dépassant **4 Gio**.
 
@@ -27,9 +27,9 @@ chmod +x build.sh
 - Utilisez impérativement un **câble Y USB** pour tout disque dur mécanique 2,5".
 
 ## Découpe automatique > 4 Gio
-- Implémentée dans `src/fs/fat32_splitter.cpp` avec un tampon streaming de **4 Mio** en RAM MEM2.
-- Frontière par défaut : `4294934528` octets (alignée 32 Kio pour `.wbfs` / `.wbf1`, ou `.part00` / `.part01`).
-- Bouton **[R]** sur le GamePad (ou automatique au lancement **[A]** si `auto_split_over_4gb=true`). Annulation propre via **[B]**.
+- Implémentée dans `src/fs/fat32_splitter.cpp` avec un tampon streaming aligné de **4 Mio** en RAM MEM2 (fallback dynamique en cas de fragmentation).
+- Frontière par défaut : `4294934528` octets (alignée 32 Kio pour `.wbfs` / `.wbf1..wbf9`, ou `.part00` / `.part01`).
+- Bouton **[R]** sur le GamePad (ou automatique au lancement **[A]** si `auto_split_over_4gb=true`). Annulation propre via **[B]** ou **HOME**.
 
 ## Auto-évaluation SimVer
-Auto-évaluation maintenue en 0.11.3 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées (3 correctif(s) validés), mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.
+Auto-évaluation maintenue en 0.11.4 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées (4 correctif(s) validés), mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.

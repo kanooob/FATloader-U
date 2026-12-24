@@ -4,10 +4,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace fs_std = std::filesystem;
@@ -18,6 +21,24 @@ namespace {
 
 constexpr std::uint64_t kSectorAlignBytes = 32ULL * 1024ULL;
 constexpr std::uint64_t kProgressThrottleBytes = 16ULL * 1024ULL * 1024ULL; // 16 Mio
+constexpr std::size_t kDmaBufferAlign = 0x40; // 64 octets (cache line / DMA USB)
+constexpr std::size_t kMaxWbfsParts = 10;     // .wbfs + .wbf1 .. .wbf9
+
+struct FileCloser {
+    void operator()(FILE* fp) const noexcept {
+        if (fp) {
+            std::fclose(fp);
+        }
+    }
+};
+using UniqueFile = std::unique_ptr<FILE, FileCloser>;
+
+struct AlignedFree {
+    void operator()(void* ptr) const noexcept {
+        std::free(ptr);
+    }
+};
+using UniqueAlignedBuffer = std::unique_ptr<unsigned char, AlignedFree>;
 
 std::string normalizePathForCompare(const std::string& p) {
     std::string norm = fs_std::path(p).lexically_normal().generic_string();
@@ -33,6 +54,29 @@ void cleanupFiles(const std::vector<std::string>& paths) {
         fs_std::remove(p, ec);
         ec.clear();
     }
+}
+
+std::uint64_t ceilDivU64(std::uint64_t value, std::uint64_t divisor) {
+    return (value / divisor) + ((value % divisor) != 0 ? 1ULL : 0ULL);
+}
+
+std::pair<UniqueAlignedBuffer, std::size_t> allocateStreamingBuffer(std::size_t requestedBytes) {
+    std::size_t candidate = std::max<std::size_t>(kSectorAlignBytes, requestedBytes);
+    // Arrondi a un multiple de kDmaBufferAlign requis par std::aligned_alloc
+    candidate = (candidate + kDmaBufferAlign - 1) & ~(kDmaBufferAlign - 1);
+
+    while (candidate >= kSectorAlignBytes) {
+        void* raw = std::aligned_alloc(kDmaBufferAlign, candidate);
+        if (raw) {
+            return {UniqueAlignedBuffer(static_cast<unsigned char*>(raw)), candidate};
+        }
+        if (candidate == kSectorAlignBytes) {
+            break;
+        }
+        candidate = std::max<std::size_t>(kSectorAlignBytes, candidate / 2);
+        candidate = (candidate + kDmaBufferAlign - 1) & ~(kDmaBufferAlign - 1);
+    }
+    return {UniqueAlignedBuffer(nullptr), 0};
 }
 
 } // namespace
@@ -61,8 +105,12 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
                                std::size_t bufferBytes,
                                const SplitProgressCallback& onProgress) {
     SplitOutcome result;
-    std::error_code ec;
+    if (sourcePath.empty() || outputDir.empty()) {
+        result.message = "Chemin source ou dossier cible vide.";
+        return result;
+    }
 
+    std::error_code ec;
     if (!fs_std::exists(sourcePath, ec) || ec || !fs_std::is_regular_file(sourcePath, ec) || ec) {
         result.message = "Fichier source introuvable : " + sourcePath;
         return result;
@@ -77,6 +125,7 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     if (totalBytes <= config::kFat32MaxFileBytes) {
         result.ok = true;
         result.wasSplit = false;
+        result.largestPartBytes = totalBytes;
         result.createdParts.push_back(sourcePath);
         result.message = "Fichier deja <= 4 Gio : aucun decoupage necessaire.";
         return result;
@@ -92,10 +141,27 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
         }
     }
 
+    const std::uint64_t totalPartsU64 = ceilDivU64(totalBytes, splitLimitBytes);
+    if (isWbfsFormat && totalPartsU64 > kMaxWbfsParts) {
+        result.message = "Limite WBFS depassee (> 10 segments .wbf1..wbf9) avec cette taille de coupe.";
+        return result;
+    }
+    if (totalPartsU64 > 100ULL) {
+        result.message = "Nombre de segments excessif (> 100) avec cette taille de coupe.";
+        return result;
+    }
+    const std::size_t totalParts = static_cast<std::size_t>(totalPartsU64);
+
     fs_std::create_directories(outputDir, ec);
+    if (ec) {
+        result.message = "Impossible de creer le dossier cible : " + outputDir;
+        return result;
+    }
+
     ec.clear();
     const auto space = fs_std::space(outputDir, ec);
-    if (!ec && space.available < totalBytes) {
+    const std::uint64_t requiredBytes = totalBytes + (totalPartsU64 * kSectorAlignBytes);
+    if (!ec && space.available < requiredBytes) {
         result.message = "Espace libre insuffisant sur le peripherique FAT32 cible.";
         return result;
     }
@@ -103,16 +169,21 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     const fs_std::path src(sourcePath);
     const std::string stem = src.stem().string();
     const std::string origExt = src.extension().string();
-    const std::size_t totalParts = static_cast<std::size_t>((totalBytes + splitLimitBytes - 1) / splitLimitBytes);
 
-    FILE* in = std::fopen(sourcePath.c_str(), "rb");
+    UniqueFile in(std::fopen(sourcePath.c_str(), "rb"));
     if (!in) {
         result.message = "Echec d'ouverture en lecture : " + sourcePath;
         return result;
     }
+    // Desactive le double buffering newlib puisque nous utilisons un tampon streaming aligne
+    std::setvbuf(in.get(), nullptr, _IONBF, 0);
 
-    const std::size_t safeBufSize = std::max<std::size_t>(kSectorAlignBytes, bufferBytes);
-    std::vector<unsigned char> buffer(safeBufSize);
+    auto [buffer, safeBufSize] = allocateStreamingBuffer(bufferBytes);
+    if (!buffer || safeBufSize == 0) {
+        result.message = "Allocation memoire MEM2 impossible pour le tampon de decoupage.";
+        return result;
+    }
+
     std::vector<std::string> writtenFiles;
     std::vector<std::string> finalPartPaths;
     writtenFiles.reserve(totalParts);
@@ -121,49 +192,54 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     const std::string normSource = normalizePathForCompare(sourcePath);
     std::string deferredPart0Temp;
     std::string deferredPart0Final;
+    std::uint64_t deferredPart0ExpectedBytes = 0;
 
     std::uint64_t totalWritten = 0;
+    std::uint64_t largestPartWritten = 0;
     std::uint64_t lastReportedBytes = 0;
     int lastReportedPct = -1;
 
     for (std::size_t partIdx = 0; partIdx < totalParts; ++partIdx) {
         const std::string finalPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
-        // Evite la troncature destructive si part0 == sourcePath (ex: decoupage sur place)
+        // Evite la troncature destructive si part0 == sourcePath (decoupage sur place)
         const bool sameAsSource = (normalizePathForCompare(finalPath) == normSource);
         const std::string writePath = sameAsSource ? (finalPath + ".parttmp") : finalPath;
+
+        const std::uint64_t remainingFile = totalBytes - totalWritten;
+        const std::uint64_t partTargetBytes = std::min<std::uint64_t>(splitLimitBytes, remainingFile);
+        std::uint64_t remainingPart = partTargetBytes;
 
         if (sameAsSource) {
             deferredPart0Temp = writePath;
             deferredPart0Final = finalPath;
+            deferredPart0ExpectedBytes = partTargetBytes;
         }
 
-        FILE* out = std::fopen(writePath.c_str(), "wb");
+        UniqueFile out(std::fopen(writePath.c_str(), "wb"));
         if (!out) {
-            std::fclose(in);
             cleanupFiles(writtenFiles);
             result.message = "Echec de creation du segment : " + writePath;
             return result;
         }
+        std::setvbuf(out.get(), nullptr, _IONBF, 0);
         writtenFiles.push_back(writePath);
-
-        const std::uint64_t remainingFile = totalBytes - totalWritten;
-        std::uint64_t remainingPart = std::min<std::uint64_t>(splitLimitBytes, remainingFile);
 
         while (remainingPart > 0) {
             const std::size_t toRead = static_cast<std::size_t>(std::min<std::uint64_t>(safeBufSize, remainingPart));
-            const std::size_t got = std::fread(buffer.data(), 1, toRead, in);
+            const std::size_t got = std::fread(buffer.get(), 1, toRead, in.get());
             if (got == 0) {
-                std::fclose(out);
-                std::fclose(in);
+                const bool readError = (std::ferror(in.get()) != 0);
+                out.reset();
+                in.reset();
                 cleanupFiles(writtenFiles);
-                result.message = std::ferror(in)
+                result.message = readError
                     ? "Erreur de lecture USB pendant le decoupage."
                     : "Fin de fichier inattendue pendant le decoupage.";
                 return result;
             }
-            if (std::fwrite(buffer.data(), 1, got, out) != got) {
-                std::fclose(out);
-                std::fclose(in);
+            if (std::fwrite(buffer.get(), 1, got, out.get()) != got) {
+                out.reset();
+                in.reset();
                 cleanupFiles(writtenFiles);
                 result.message = "Erreur d'ecriture FAT32 (verifiez le cable Y USB).";
                 return result;
@@ -187,45 +263,66 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
                     p.totalParts = totalParts;
                     p.activeFilename = fs_std::path(finalPath).filename().string();
                     if (!onProgress(p)) {
-                        std::fclose(out);
-                        std::fclose(in);
+                        out.reset();
+                        in.reset();
                         cleanupFiles(writtenFiles);
-                        result.message = "Decoupage annule par l'utilisateur.";
+                        result.message = "Decoupage annule proprement.";
                         return result;
                     }
                 }
             }
         }
 
-        if (std::fflush(out) != 0 || std::fclose(out) != 0) {
-            std::fclose(in);
+        if (std::fflush(out.get()) != 0) {
+            out.reset();
+            in.reset();
+            cleanupFiles(writtenFiles);
+            result.message = "Erreur de vidage tampon FAT32 sur : " + writePath;
+            return result;
+        }
+        FILE* rawOut = out.release();
+        if (std::fclose(rawOut) != 0) {
+            in.reset();
             cleanupFiles(writtenFiles);
             result.message = "Erreur de finalisation FAT32 sur : " + writePath;
             return result;
         }
+
+        largestPartWritten = std::max(largestPartWritten, partTargetBytes);
         finalPartPaths.push_back(finalPath);
     }
 
-    std::fclose(in);
+    in.reset();
 
-    // Remplace le fichier source uniquement apres succes complet de tous les segments
+    // Remplace la source uniquement apres succes complet et verification de la taille de part0
     if (!deferredPart0Temp.empty()) {
+        std::error_code szEc;
+        const std::uint64_t tmpSize = fs_std::file_size(deferredPart0Temp, szEc);
+        if (szEc || tmpSize != deferredPart0ExpectedBytes) {
+            cleanupFiles(writtenFiles);
+            result.message = "Verification de taille echouee pour : " + deferredPart0Temp + " (source conservee).";
+            return result;
+        }
+
         std::error_code rmEc;
         fs_std::remove(deferredPart0Final, rmEc);
         if (rmEc) {
-            result.message = "Segments ecrits, mais impossible de remplacer la source : " + deferredPart0Temp;
+            cleanupFiles(writtenFiles);
+            result.message = "Impossible de remplacer la source ; fichiers temporaires supprimes.";
             return result;
         }
+
         std::error_code renEc;
         fs_std::rename(deferredPart0Temp, deferredPart0Final, renEc);
         if (renEc) {
-            result.message = "Segments ecrits, mais echec de renommage de " + deferredPart0Temp;
+            result.message = "Source supprimee mais echec de renommage : conservez " + deferredPart0Temp;
             return result;
         }
     }
 
     result.ok = true;
     result.wasSplit = true;
+    result.largestPartBytes = largestPartWritten;
     result.createdParts = std::move(finalPartPaths);
     result.message = "Decoupage FAT32 termine (" + std::to_string(totalParts) + " segments).";
     return result;

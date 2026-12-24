@@ -6,19 +6,19 @@ namespace fatloader::launcher {
 
 struct LaunchResult {
     bool ok = false;
+    bool exitRequested = false; // true si Cafe OS initie une transition (ex. vers vWii)
     std::string message;
 };
 
 /**
  * Orchestre le lancement depuis le peripherique USB FAT32 externe :
- * - Si un fichier depasse 4 Gio et kAutoSplitOver4Gb est actif, le decoupeur
- *   streaming est declenche avant la transition.
- * - Wii U : redirection FS (libmocha + fatfs (USB FAT32))
- * - Wii : bascule vWii vers le forwarder UNEO (USB Loader GX)
+ * - Wii : bascule vWii vers le forwarder configure (ex. UNEO / USB Loader GX)
+ * - Wii U : validation du chemin USB FAT32 (le lancement direct .rpx/.wua
+ *   depuis un disque USB FAT32 requiert une integration Mocha/redirection FS)
  */
 LaunchResult launchGame(const fs::GameEntry& game);
 
-/** Bascule proprement vers le mode vWii */
+/** Bascule proprement vers un canal forwarder vWii (ID 4 caracteres ASCII). */
 LaunchResult launchVwiiForwarder(const std::string& forwarderId4);
 
 } // namespace fatloader::launcher

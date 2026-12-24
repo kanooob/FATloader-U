@@ -12,9 +12,9 @@ enum class Platform {
 
 enum class GameFormat {
     LoadiineFolder, // code/*.rpx + content/ + meta/meta.xml
-    WuaArchive,     // .wua (decoupe auto si > 4 Gio - 1 o)
-    Wbfs,           // .wbfs (+ .wbf1, .wbf2 si > 4 Gio)
-    Iso,            // .iso (decoupe auto / conversion WBFS si > 4 Gio)
+    WuaArchive,     // .wua (+ .part01, .part02 si decoupe)
+    Wbfs,           // .wbfs (+ .wbf1..wbf9 si decoupe)
+    Iso,            // .iso (+ .part01, .part02 si decoupe)
 };
 
 enum class Fat32Status {
@@ -26,8 +26,8 @@ enum class Fat32Status {
 struct GameEntry {
     std::string title;
     std::string titleId;
-    Platform platform;
-    GameFormat format;
+    Platform platform = Platform::Wii;
+    GameFormat format = GameFormat::Wbfs;
     std::string rootPath;
     std::uint64_t totalBytes = 0;
     std::uint64_t largestFileBytes = 0;
@@ -40,19 +40,18 @@ public:
     explicit Fat32Scanner(std::string usbMountPoint);
 
     bool isMountAccessible() const;
-    std::vector<GameEntry> scanAll();
+    std::vector<GameEntry> scanAll() const;
 
 private:
     std::string mountPoint_;
 
-    void scanWiiULoadiine(std::vector<GameEntry>& out);
-    void scanWiiUWua(std::vector<GameEntry>& out);
-    void scanWiiWbfs(std::vector<GameEntry>& out);
-    void scanWiiIso(std::vector<GameEntry>& out);
+    void scanWiiULoadiine(std::vector<GameEntry>& out) const;
+    void scanWiiUWua(std::vector<GameEntry>& out) const;
+    void scanWiiWbfs(std::vector<GameEntry>& out) const;
+    void scanWiiIso(std::vector<GameEntry>& out) const;
 
     static Fat32Status evaluateFat32Safety(GameFormat format,
-                                           std::uint64_t largestFileBytes,
-                                           std::size_t partCount);
+                                           std::uint64_t largestFileBytes);
     static std::string extractBracketId(const std::string& name);
 };
 

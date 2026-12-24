@@ -2,7 +2,7 @@
 <app version="1">
   <name>FATLoader U</name>
   <coder>FATLoader U</coder>
-  <version>0.11.3</version>
+  <version>0.11.4</version>
   <release_date>20261224120000</release_date>
   <short_description>Lanceur SD Aroma vers USB FAT32 avec decoupage 4 Go</short_description>
   <long_description>Installe sur la carte SD FAT32 de la Wii U sous Aroma (fatloader_u.wuhb), monte un second peripherique USB externe FAT32 via libmocha (usb_fat32:/) et decoupe automatiquement les fichiers > 4 Gio.</long_description>

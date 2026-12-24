@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -17,20 +18,22 @@ struct SplitProgress {
 struct SplitOutcome {
     bool ok = false;
     bool wasSplit = false;
+    std::uint64_t largestPartBytes = 0;
     std::vector<std::string> createdParts;
     std::string message;
 };
 
 /**
  * Callback invoquee pendant la decoupe pour rafraichir l'ecran GamePad/TV.
- * Retourner false annule proprement le decoupage (ex. bouton [B]).
+ * Retourner false annule proprement le decoupage (ex. bouton [B] ou HOME).
  */
 using SplitProgressCallback = std::function<bool(const SplitProgress&)>;
 
 /**
  * Decoupe automatiquement tout fichier depassant la limite FAT32 (4 Gio - 1 o)
- * en segments alignes 32 Kio (.wbfs/.wbf1/.wbf2 ou .part00/.part01) via un
- * tampon streaming bornee en RAM MEM2 afin de ne jamais saturer la Wii U.
+ * en segments alignes 32 Kio (.wbfs/.wbf1..wbf9 ou .part00/.part01) via un
+ * tampon streaming aligne et borne en RAM MEM2 (fallback dynamique en cas de
+ * fragmentation memoire sur Wii U).
  */
 SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
                                const std::string& outputDir,

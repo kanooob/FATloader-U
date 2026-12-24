@@ -143,6 +143,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'wiiu-senior-review-hardening',
+    category: 'packaging',
+    label: 'Revue senior Wii U (Aroma/WUT, mémoire, FS & build)',
+    detail: 'Correction UAF ferror/fclose, RAII Mocha/FILE*/tampon MEM2 aligné avec fallback, VPADInit, cadence 60 Hz, annulation HOME pendant split, SYSLaunchTitle, iterateurs sans exception, .partXX/.wbfs racine, ASCII OSScreen et Makefile out-of-tree -MMD -D_FILE_OFFSET_BITS=64.',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',

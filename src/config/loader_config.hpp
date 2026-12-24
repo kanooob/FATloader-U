@@ -1,17 +1,18 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 namespace fatloader::config {
 
 inline constexpr std::string_view kAppName         = "FATLoader U";
-inline constexpr std::string_view kSimVer          = "0.11.3";
+inline constexpr std::string_view kSimVer          = "0.11.4";
 inline constexpr std::string_view kSimVerStage     = "Bêta pré-console";
 inline constexpr std::string_view kEnvironment     = "Aroma";
 
 // Carte SD Wii U (FAT32 MBR requis par Aroma : sd:/wiiu/apps/fatloader_u/fatloader_u.wuhb)
 inline constexpr std::string_view kSdMountPoint    = "fs:/vol/external01";
-// Second peripherique externe USB formate en FAT32 (monte separement via libmocha / fatfs)
+// Second peripherique externe USB formate en FAT32 (devoptab fourni par un driver FAT32 / fatfs)
 inline constexpr std::string_view kUsbMountPoint   = "usb_fat32:/";
 
 inline constexpr std::string_view kWiiUGamesDir    = "/wiiu/games";
@@ -31,7 +32,7 @@ inline constexpr std::uint32_t kClusterSizeKb      = 32;
 
 // Decoupeur automatique streaming (> 4 Gio)
 inline constexpr bool kAutoSplitOver4Gb            = true;
-inline constexpr std::size_t kSplitBufferBytes     = 4194304ULL; // 4 Mio en MEM2
+inline constexpr std::size_t kSplitBufferBytes     = 4194304ULL; // 4 Mio en MEM2 (fallback dynamique)
 
 inline constexpr bool kGamepadMirror  = true;
 inline constexpr bool kAutoBootLast   = false;

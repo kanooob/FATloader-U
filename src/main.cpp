@@ -5,36 +5,97 @@
 #include "ui/gamepad_ui.hpp"
 
 #include <coreinit/screen.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
 #include <mocha/mocha.h>
 #include <vpad/input.h>
 #include <whb/proc.h>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace {
 
-bool mountExternalUsbFat32(bool& mochaInitialized) {
-    // Sous Aroma, l'application fatloader_u.wuhb tourne depuis la carte SD (fs:/vol/external01).
-    // libmocha initialise le canal d'acces etendu pour monter le second peripherique USB FAT32.
-    if (!mochaInitialized) {
-        if (Mocha_InitLibrary() != MOCHA_RESULT_SUCCESS) {
-            return false;
-        }
-        mochaInitialized = true;
+constexpr std::uint64_t kFrameSleepMs = 16; // ~60 Hz, evite la saturation CPU/VPAD
+
+class MochaSession {
+public:
+    ~MochaSession() {
+        deinit();
     }
-    // Le montage concret de usb_fat32:/ s'appuie sur le driver
-    // FAT32 / fatfs (partition USB MBR non chiffree) ou le plugin USB-FAT32 actif.
-    const std::string usbRoot = std::string(fatloader::config::kUsbMountPoint);
+
+    MochaUtilsStatus init() {
+        if (initialized_) {
+            return MOCHA_RESULT_SUCCESS;
+        }
+        const MochaUtilsStatus status = Mocha_InitLibrary();
+        if (status == MOCHA_RESULT_SUCCESS) {
+            initialized_ = true;
+            ownsLibrary_ = true;
+        } else if (status == MOCHA_RESULT_ALREADY_EXISTS) {
+            initialized_ = true;
+            ownsLibrary_ = false;
+        }
+        return status;
+    }
+
+    void deinit() {
+        if (initialized_ && ownsLibrary_) {
+            Mocha_DeInitLibrary();
+        }
+        initialized_ = false;
+        ownsLibrary_ = false;
+    }
+
+    bool isInitialized() const noexcept {
+        return initialized_;
+    }
+
+private:
+    bool initialized_ = false;
+    bool ownsLibrary_ = false;
+};
+
+struct UsbMountStatus {
+    bool ready = false;
+    std::string message;
+};
+
+std::size_t alignUp256(std::size_t value) {
+    return (value + 0xFF) & ~static_cast<std::size_t>(0xFF);
+}
+
+UsbMountStatus mountExternalUsbFat32(MochaSession& mocha) {
+    // Sous Aroma, fatloader_u.wuhb tourne depuis la carte SD (fs:/vol/external01).
+    // libmocha ouvre le canal CFW etendu ; le montage d'un volume USB FAT32 (usb_fat32:/)
+    // necessite un driver/plugin devoptab FAT32 actif cote Aroma/newlib.
+    const MochaUtilsStatus st = mocha.init();
+    if (st != MOCHA_RESULT_SUCCESS && st != MOCHA_RESULT_ALREADY_EXISTS) {
+        const char* errText = Mocha_GetStatusStr(st);
+        return {false, std::string("Erreur libmocha : ") + (errText ? errText : "inconnue")};
+    }
+
+    const std::string usbRoot(fatloader::config::kUsbMountPoint);
     std::error_code ec;
-    return std::filesystem::exists(usbRoot, ec) && !ec;
+    if (!std::filesystem::exists(usbRoot, ec) || ec) {
+        return {false, "Montage introuvable : " + usbRoot + " (driver FAT32 requis)."};
+    }
+    ec.clear();
+    if (!std::filesystem::is_directory(usbRoot, ec) || ec) {
+        return {false, "Point de montage USB non lisible : " + usbRoot};
+    }
+    return {true, "USB FAT32 accessible depuis l'app SD Aroma."};
 }
 
 bool triggerAutoSplit(fatloader::fs::GameEntry& game,
-                      fatloader::ui::UiState& state) {
+                      fatloader::ui::UiState& state,
+                      const std::vector<std::size_t>& filtered) {
     if (game.format == fatloader::fs::GameFormat::LoadiineFolder) {
-        state.statusMessage = "Dossier Loadiine incompatible avec le decoupage brut : reconvertissez le fichier > 4 Gio.";
+        state.statusMessage = "Dossier Loadiine incompatible avec le decoupage brut.";
         return false;
     }
 
@@ -49,14 +110,17 @@ bool triggerAutoSplit(fatloader::fs::GameEntry& game,
         fatloader::config::kWbfsSplitBytes,
         fatloader::config::kSplitBufferBytes,
         [&](const fatloader::fs::SplitProgress& p) {
+            if (!WHBProcIsRunning()) {
+                return false; // Annulation propre sur HOME / Power
+            }
             const int pct = p.totalBytes > 0
                 ? static_cast<int>((p.bytesWritten * 100ULL) / p.totalBytes)
                 : 0;
             state.statusMessage = "Decoupe " + p.activeFilename + " (" +
                                   std::to_string(p.currentPart) + "/" +
                                   std::to_string(p.totalParts) + ") " +
-                                  std::to_string(pct) + "%  [B] Annuler";
-            fatloader::ui::renderFrame(state);
+                                  std::to_string(pct) + "% [B] Annuler";
+            fatloader::ui::renderFrame(state, filtered);
 
             VPADStatus st{};
             VPADReadError err{};
@@ -78,8 +142,10 @@ bool triggerAutoSplit(fatloader::fs::GameEntry& game,
         if (!outcome.createdParts.empty()) {
             game.rootPath = outcome.createdParts.front();
         }
-        game.largestFileBytes = fatloader::config::kWbfsSplitBytes;
-        game.status = fatloader::fs::Fat32Status::Ready;
+        game.largestFileBytes = outcome.largestPartBytes;
+        game.status = (game.largestFileBytes <= fatloader::config::kFat32MaxFileBytes)
+            ? fatloader::fs::Fat32Status::Ready
+            : fatloader::fs::Fat32Status::SplitRequired;
     }
     return true;
 }
@@ -88,13 +154,18 @@ bool triggerAutoSplit(fatloader::fs::GameEntry& game,
 
 int main() {
     WHBProcInit();
-
+    VPADInit();
     OSScreenInit();
-    const std::size_t tvSize  = (OSScreenGetBufferSizeEx(SCREEN_TV) + 0xFF) & ~static_cast<std::size_t>(0xFF);
-    const std::size_t drcSize = (OSScreenGetBufferSizeEx(SCREEN_DRC) + 0xFF) & ~static_cast<std::size_t>(0xFF);
-    void* tvBuf  = std::aligned_alloc(0x100, tvSize);
-    void* drcBuf = std::aligned_alloc(0x100, drcSize);
-    if (!tvBuf || !drcBuf) {
+
+    const std::size_t tvSize = alignUp256(static_cast<std::size_t>(OSScreenGetBufferSizeEx(SCREEN_TV)));
+    const std::size_t drcSize = fatloader::config::kGamepadMirror
+        ? alignUp256(static_cast<std::size_t>(OSScreenGetBufferSizeEx(SCREEN_DRC)))
+        : 0;
+
+    void* tvBuf = (tvSize > 0) ? std::aligned_alloc(0x100, tvSize) : nullptr;
+    void* drcBuf = (drcSize > 0) ? std::aligned_alloc(0x100, drcSize) : nullptr;
+
+    if (!tvBuf || (fatloader::config::kGamepadMirror && !drcBuf)) {
         OSScreenShutdown();
         std::free(tvBuf);
         std::free(drcBuf);
@@ -103,73 +174,89 @@ int main() {
     }
 
     OSScreenSetBufferEx(SCREEN_TV, tvBuf);
-    OSScreenSetBufferEx(SCREEN_DRC, drcBuf);
     OSScreenEnableEx(SCREEN_TV, true);
-    OSScreenEnableEx(SCREEN_DRC, fatloader::config::kGamepadMirror);
-    fatloader::ui::setScreenBuffers(tvBuf, tvSize, drcBuf, drcSize);
+    if constexpr (fatloader::config::kGamepadMirror) {
+        OSScreenSetBufferEx(SCREEN_DRC, drcBuf);
+        OSScreenEnableEx(SCREEN_DRC, true);
+    } else {
+        OSScreenEnableEx(SCREEN_DRC, false);
+    }
 
-    bool mochaInitialized = false;
-    bool usbReady = mountExternalUsbFat32(mochaInitialized);
+    fatloader::ui::setScreenBuffers(tvBuf, tvSize, drcBuf, drcSize);
+    fatloader::ui::clearAllBuffers();
+
+    MochaSession mocha;
+    UsbMountStatus usbStatus = mountExternalUsbFat32(mocha);
 
     fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
     fatloader::ui::UiState state;
-    state.games = scanner.scanAll();
-    state.statusMessage = usbReady && scanner.isMountAccessible()
-        ? "USB FAT32 monte depuis l'app SD Aroma."
-        : "Branchez le disque USB FAT32 sur " + std::string(fatloader::config::kUsbMountPoint);
+    if (usbStatus.ready) {
+        state.games = scanner.scanAll();
+    }
+    state.statusMessage = usbStatus.message;
+
+    std::vector<std::size_t> filtered = fatloader::ui::getFilteredIndices(state);
+    bool exitTransitionPending = false;
 
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
 
     while (WHBProcIsRunning()) {
-        const auto filtered = fatloader::ui::getFilteredIndices(state);
         if (!filtered.empty() && state.selectedIndex >= filtered.size()) {
             state.selectedIndex = filtered.size() - 1;
         }
 
-        VPADRead(VPAD_CHAN_0, &vpadStatus, 1, &vpadError);
-        if (vpadError == VPAD_READ_SUCCESS) {
-            if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
-                state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
-            } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
-                state.selectedIndex = (state.selectedIndex + filtered.size() - 1) % filtered.size();
-            } else if (vpadStatus.trigger & VPAD_BUTTON_X) {
-                if (state.filter == fatloader::ui::PlatformFilter::All)
-                    state.filter = fatloader::ui::PlatformFilter::WiiU;
-                else if (state.filter == fatloader::ui::PlatformFilter::WiiU)
-                    state.filter = fatloader::ui::PlatformFilter::Wii;
-                else
-                    state.filter = fatloader::ui::PlatformFilter::All;
-                state.selectedIndex = 0;
-            } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
-                usbReady = mountExternalUsbFat32(mochaInitialized);
-                state.games = scanner.scanAll();
-                state.selectedIndex = 0;
-                state.statusMessage = usbReady
-                    ? "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres)."
-                    : "Peripherique USB FAT32 introuvable.";
-            } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
-                triggerAutoSplit(state.games[filtered[state.selectedIndex]], state);
-            } else if ((vpadStatus.trigger & VPAD_BUTTON_A) && !filtered.empty()) {
-                auto& current = state.games[filtered[state.selectedIndex]];
-                bool canLaunch = true;
-                if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
-                    fatloader::config::kAutoSplitOver4Gb) {
-                    canLaunch = triggerAutoSplit(current, state);
-                }
-                if (canLaunch) {
-                    const auto res = fatloader::launcher::launchGame(current);
-                    state.statusMessage = res.message;
+        if (!exitTransitionPending) {
+            VPADRead(VPAD_CHAN_0, &vpadStatus, 1, &vpadError);
+            if (vpadError == VPAD_READ_SUCCESS) {
+                if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
+                    state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
+                } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
+                    state.selectedIndex = (state.selectedIndex + filtered.size() - 1) % filtered.size();
+                } else if (vpadStatus.trigger & VPAD_BUTTON_X) {
+                    if (state.filter == fatloader::ui::PlatformFilter::All)
+                        state.filter = fatloader::ui::PlatformFilter::WiiU;
+                    else if (state.filter == fatloader::ui::PlatformFilter::WiiU)
+                        state.filter = fatloader::ui::PlatformFilter::Wii;
+                    else
+                        state.filter = fatloader::ui::PlatformFilter::All;
+                    state.selectedIndex = 0;
+                    filtered = fatloader::ui::getFilteredIndices(state);
+                } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
+                    usbStatus = mountExternalUsbFat32(mocha);
+                    state.games = usbStatus.ready ? scanner.scanAll() : std::vector<fatloader::fs::GameEntry>{};
+                    state.selectedIndex = 0;
+                    filtered = fatloader::ui::getFilteredIndices(state);
+                    state.statusMessage = usbStatus.ready
+                        ? "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres)."
+                        : usbStatus.message;
+                } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
+                    triggerAutoSplit(state.games[filtered[state.selectedIndex]], state, filtered);
+                } else if ((vpadStatus.trigger & VPAD_BUTTON_A) && !filtered.empty()) {
+                    auto& current = state.games[filtered[state.selectedIndex]];
+                    bool canLaunch = true;
+                    if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
+                        fatloader::config::kAutoSplitOver4Gb) {
+                        canLaunch = triggerAutoSplit(current, state, filtered);
+                    }
+                    if (canLaunch) {
+                        const auto res = fatloader::launcher::launchGame(current);
+                        state.statusMessage = res.message;
+                        if (res.exitRequested) {
+                            exitTransitionPending = true;
+                            mocha.deinit(); // Libere Mocha avant la transition vWii
+                        }
+                    }
                 }
             }
         }
 
-        fatloader::ui::renderFrame(state);
+        fatloader::ui::renderFrame(state, filtered);
+        OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
     }
 
-    if (mochaInitialized) {
-        Mocha_DeInitLibrary();
-    }
+    fatloader::ui::clearAllBuffers();
+    mocha.deinit();
     OSScreenShutdown();
     std::free(tvBuf);
     std::free(drcBuf);

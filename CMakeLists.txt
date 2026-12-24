@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
-project(fatloader_u VERSION 0.11.3 LANGUAGES C CXX)
+project(fatloader_u VERSION 0.11.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT DEFINED ENV{DEVKITPRO})
   message(FATAL_ERROR "DEVKITPRO non defini. Utilisez ./build.sh ou l'image Docker devkitpro/devkitppc.")
@@ -44,6 +45,18 @@ add_executable(fatloader_u
   src/fs/fat32_splitter.cpp
   src/launcher/title_launcher.cpp
   src/ui/gamepad_ui.cpp
+)
+
+target_compile_definitions(fatloader_u PRIVATE
+  __WIIU__
+  __WUT__
+  _FILE_OFFSET_BITS=64
+)
+
+target_compile_options(fatloader_u PRIVATE
+  -Wall
+  -Wextra
+  -Wshadow
 )
 
 target_include_directories(fatloader_u PRIVATE

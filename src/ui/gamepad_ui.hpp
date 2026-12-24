@@ -23,6 +23,8 @@ struct UiState {
 std::vector<std::size_t> getFilteredIndices(const UiState& state);
 
 void setScreenBuffers(void* tvBuf, std::size_t tvSize, void* drcBuf, std::size_t drcSize);
+void clearAllBuffers();
+void renderFrame(const UiState& state, const std::vector<std::size_t>& filtered);
 void renderFrame(const UiState& state);
 
 } // namespace fatloader::ui
