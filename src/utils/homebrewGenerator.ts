@@ -31,7 +31,7 @@ export function generateHomebrewProject(
   const bufferBytes = config.splitBufferMb * 1024 * 1024;
 
   const configIni = `; Configuration FATLoader U (SimVer v${simver.version})
-; Copier vers sd:/wiiu/apps/fatloader_u/config.ini (carte SD FAT32 MBR requise par Aroma)
+; Copier vers sd:/wiiu/apps/fatloader_u/config.ini (carte SD FAT32 MBR requise par ${config.environment})
 
 [sd_aroma]
 sd_mount_point=${config.sdMountPoint}
@@ -161,10 +161,12 @@ include $(DEVKITPRO)/wut/share/wut_rules
 
 TARGET      := fatloader_u
 SOURCES     := src src/fs src/launcher src/ui
-INCLUDES    := src
-LIBDIRS     := $(WUT_ROOT)/usr $(PORTLIBS)
-CFLAGS      := -O2 -Wall -Wextra $(MACHDEP)
+INCLUDES    := src $(WUT_ROOT)/usr/include $(WUT_ROOT)/include $(PORTLIBS)/include
+LIBDIRS     := $(WUT_ROOT)/usr $(WUT_ROOT) $(PORTLIBS)
+CFLAGS      := -O2 -Wall -Wextra $(MACHDEP) $(foreach dir,$(INCLUDES),-I$(dir))
 CXXFLAGS    := $(CFLAGS) -std=gnu++20
+CPPFLAGS    := -D__WIIU__ -D__WUT__ $(foreach dir,$(INCLUDES),-I$(dir))
+LIBPATHS    := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 LIBS        := -lmocha -lwut -lm
 
 ifeq ($(strip $(BUILD)),)
@@ -181,7 +183,7 @@ ${targetArtifact}: $(TARGET).rpx
 ${isAroma ? `\t@wuhbtool $< $@ --name="FATLoader U" --short-name="FATLoader U" --author="FATLoader U"` : `\t@cp $< $@`}
 
 $(TARGET).rpx: $(OFILES)
-\t@$(CXX) $(LDFLAGS) $(OFILES) $(LIBS) -o $(TARGET).elf
+\t@$(CXX) $(LDFLAGS) $(LIBPATHS) $(OFILES) $(LIBS) -o $(TARGET).elf
 \t@elf2rpl $(TARGET).elf $@
 
 clean:
@@ -195,8 +197,8 @@ clean:
 namespace fatloader::config {
 
 inline constexpr std::string_view kAppName         = "FATLoader U";
-inline constexpr std::string_view kSimVer          = "${simver.version}";
-inline constexpr std::string_view kSimVerStage     = "${simver.stageLabel}";
+inline constexpr std::string_view kSimVer          = "${escapeCppString(simver.version)}";
+inline constexpr std::string_view kSimVerStage     = "${escapeCppString(simver.stageLabel)}";
 inline constexpr std::string_view kEnvironment     = "${escapeCppString(config.environment)}";
 
 // Carte SD Wii U (FAT32 MBR requis par Aroma : sd:/wiiu/apps/fatloader_u/fatloader_u.wuhb)
@@ -285,6 +287,7 @@ std::string makeSplitPartPath(const std::string& outputDir,
 #include "config/loader_config.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
@@ -295,6 +298,29 @@ std::string makeSplitPartPath(const std::string& outputDir,
 namespace fs_std = std::filesystem;
 
 namespace fatloader::fs {
+
+namespace {
+
+constexpr std::uint64_t kSectorAlignBytes = 32ULL * 1024ULL;
+constexpr std::uint64_t kProgressThrottleBytes = 16ULL * 1024ULL * 1024ULL; // 16 Mio
+
+std::string normalizePathForCompare(const std::string& p) {
+    std::string norm = fs_std::path(p).lexically_normal().generic_string();
+    std::transform(norm.begin(), norm.end(), norm.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return norm;
+}
+
+void cleanupFiles(const std::vector<std::string>& paths) {
+    std::error_code ec;
+    for (const auto& p : paths) {
+        fs_std::remove(p, ec);
+        ec.clear();
+    }
+}
+
+} // namespace
 
 std::string makeSplitPartPath(const std::string& outputDir,
                               const std::string& stem,
@@ -322,7 +348,7 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     SplitOutcome result;
     std::error_code ec;
 
-    if (!fs_std::exists(sourcePath, ec) || !fs_std::is_regular_file(sourcePath, ec)) {
+    if (!fs_std::exists(sourcePath, ec) || ec || !fs_std::is_regular_file(sourcePath, ec) || ec) {
         result.message = "Fichier source introuvable : " + sourcePath;
         return result;
     }
@@ -344,8 +370,15 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     if (splitLimitBytes == 0 || splitLimitBytes > config::kFat32MaxFileBytes) {
         splitLimitBytes = config::kWbfsSplitBytes;
     }
+    if (isWbfsFormat) {
+        splitLimitBytes &= ~(kSectorAlignBytes - 1ULL);
+        if (splitLimitBytes == 0) {
+            splitLimitBytes = config::kWbfsSplitBytes;
+        }
+    }
 
     fs_std::create_directories(outputDir, ec);
+    ec.clear();
     const auto space = fs_std::space(outputDir, ec);
     if (!ec && space.available < totalBytes) {
         result.message = "Espace libre insuffisant sur le peripherique FAT32 cible.";
@@ -363,18 +396,40 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
         return result;
     }
 
-    const std::size_t safeBufSize = std::max<std::size_t>(32 * 1024, bufferBytes);
+    const std::size_t safeBufSize = std::max<std::size_t>(kSectorAlignBytes, bufferBytes);
     std::vector<unsigned char> buffer(safeBufSize);
+    std::vector<std::string> writtenFiles;
+    std::vector<std::string> finalPartPaths;
+    writtenFiles.reserve(totalParts);
+    finalPartPaths.reserve(totalParts);
+
+    const std::string normSource = normalizePathForCompare(sourcePath);
+    std::string deferredPart0Temp;
+    std::string deferredPart0Final;
+
     std::uint64_t totalWritten = 0;
+    std::uint64_t lastReportedBytes = 0;
+    int lastReportedPct = -1;
 
     for (std::size_t partIdx = 0; partIdx < totalParts; ++partIdx) {
-        const std::string partPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
-        FILE* out = std::fopen(partPath.c_str(), "wb");
+        const std::string finalPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
+        // Evite la troncature destructive si part0 == sourcePath (ex: decoupage sur place)
+        const bool sameAsSource = (normalizePathForCompare(finalPath) == normSource);
+        const std::string writePath = sameAsSource ? (finalPath + ".parttmp") : finalPath;
+
+        if (sameAsSource) {
+            deferredPart0Temp = writePath;
+            deferredPart0Final = finalPath;
+        }
+
+        FILE* out = std::fopen(writePath.c_str(), "wb");
         if (!out) {
             std::fclose(in);
-            result.message = "Echec de creation du segment : " + partPath;
+            cleanupFiles(writtenFiles);
+            result.message = "Echec de creation du segment : " + writePath;
             return result;
         }
+        writtenFiles.push_back(writePath);
 
         const std::uint64_t remainingFile = totalBytes - totalWritten;
         std::uint64_t remainingPart = std::min<std::uint64_t>(splitLimitBytes, remainingFile);
@@ -385,12 +440,16 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
             if (got == 0) {
                 std::fclose(out);
                 std::fclose(in);
-                result.message = "Erreur de lecture USB pendant le decoupage.";
+                cleanupFiles(writtenFiles);
+                result.message = std::ferror(in)
+                    ? "Erreur de lecture USB pendant le decoupage."
+                    : "Fin de fichier inattendue pendant le decoupage.";
                 return result;
             }
             if (std::fwrite(buffer.data(), 1, got, out) != got) {
                 std::fclose(out);
                 std::fclose(in);
+                cleanupFiles(writtenFiles);
                 result.message = "Erreur d'ecriture FAT32 (verifiez le cable Y USB).";
                 return result;
             }
@@ -399,29 +458,60 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
             totalWritten += got;
 
             if (onProgress) {
-                SplitProgress p;
-                p.bytesWritten = totalWritten;
-                p.totalBytes = totalBytes;
-                p.currentPart = partIdx + 1;
-                p.totalParts = totalParts;
-                p.activeFilename = fs_std::path(partPath).filename().string();
-                if (!onProgress(p)) {
-                    std::fclose(out);
-                    std::fclose(in);
-                    fs_std::remove(partPath, ec);
-                    result.message = "Decoupage annule par l'utilisateur.";
-                    return result;
+                const int pct = static_cast<int>((totalWritten * 100ULL) / totalBytes);
+                const bool shouldReport = (totalWritten == totalBytes) ||
+                                          (pct != lastReportedPct) ||
+                                          (totalWritten - lastReportedBytes >= kProgressThrottleBytes);
+                if (shouldReport) {
+                    lastReportedBytes = totalWritten;
+                    lastReportedPct = pct;
+                    SplitProgress p;
+                    p.bytesWritten = totalWritten;
+                    p.totalBytes = totalBytes;
+                    p.currentPart = partIdx + 1;
+                    p.totalParts = totalParts;
+                    p.activeFilename = fs_std::path(finalPath).filename().string();
+                    if (!onProgress(p)) {
+                        std::fclose(out);
+                        std::fclose(in);
+                        cleanupFiles(writtenFiles);
+                        result.message = "Decoupage annule par l'utilisateur.";
+                        return result;
+                    }
                 }
             }
         }
 
-        std::fclose(out);
-        result.createdParts.push_back(partPath);
+        if (std::fflush(out) != 0 || std::fclose(out) != 0) {
+            std::fclose(in);
+            cleanupFiles(writtenFiles);
+            result.message = "Erreur de finalisation FAT32 sur : " + writePath;
+            return result;
+        }
+        finalPartPaths.push_back(finalPath);
     }
 
     std::fclose(in);
+
+    // Remplace le fichier source uniquement apres succes complet de tous les segments
+    if (!deferredPart0Temp.empty()) {
+        std::error_code rmEc;
+        fs_std::remove(deferredPart0Final, rmEc);
+        if (rmEc) {
+            result.message = "Segments ecrits, mais impossible de remplacer la source : " + deferredPart0Temp;
+            return result;
+        }
+        std::error_code renEc;
+        fs_std::rename(deferredPart0Temp, deferredPart0Final, renEc);
+        if (renEc) {
+            result.message = "Segments ecrits, mais echec de renommage de " + deferredPart0Temp;
+            return result;
+        }
+    }
+
     result.ok = true;
     result.wasSplit = true;
+    result.createdParts = std::move(finalPartPaths);
     result.message = "Decoupage FAT32 termine (" + std::to_string(totalParts) + " segments).";
     return result;
 }
@@ -494,6 +584,7 @@ private:
 #include "config/loader_config.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <system_error>
 
@@ -501,12 +592,39 @@ namespace fs_std = std::filesystem;
 
 namespace fatloader::fs {
 
+namespace {
+
+std::string toLowerAscii(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
+bool isWbfsSplitExtension(const std::string& lowerExt) {
+    return lowerExt.size() == 5 &&
+           lowerExt.rfind(".wbf", 0) == 0 &&
+           std::isdigit(static_cast<unsigned char>(lowerExt[4])) != 0 &&
+           lowerExt[4] != '0';
+}
+
+fs_std::path joinMount(const std::string& mountPoint, std::string_view subDir) {
+    std::string_view rel = subDir;
+    if (!rel.empty() && rel.front() == '/') {
+        rel.remove_prefix(1);
+    }
+    return fs_std::path(mountPoint) / std::string(rel);
+}
+
+} // namespace
+
 Fat32Scanner::Fat32Scanner(std::string usbMountPoint)
     : mountPoint_(std::move(usbMountPoint)) {}
 
 bool Fat32Scanner::isMountAccessible() const {
     std::error_code ec;
-    return fs_std::exists(mountPoint_, ec) && fs_std::is_directory(mountPoint_, ec);
+    return fs_std::exists(mountPoint_, ec) && !ec &&
+           fs_std::is_directory(mountPoint_, ec) && !ec;
 }
 
 std::vector<GameEntry> Fat32Scanner::scanAll() {
@@ -527,15 +645,24 @@ std::vector<GameEntry> Fat32Scanner::scanAll() {
 }
 
 void Fat32Scanner::scanWiiULoadiine(std::vector<GameEntry>& out) {
-    const fs_std::path base = fs_std::path(mountPoint_) / std::string(config::kWiiUGamesDir.substr(1));
+    const fs_std::path base = joinMount(mountPoint_, config::kWiiUGamesDir);
     std::error_code ec;
-    if (!fs_std::exists(base, ec)) return;
+    if (!fs_std::is_directory(base, ec) || ec) return;
 
-    for (const auto& dir : fs_std::directory_iterator(base, ec)) {
-        if (!dir.is_directory(ec)) continue;
+    const auto opts = fs_std::directory_options::skip_permission_denied;
+    fs_std::directory_iterator baseIt(base, opts, ec);
+    if (ec) return;
+
+    for (const auto& dir : baseIt) {
+        ec.clear();
+        if (!dir.is_directory(ec) || ec) continue;
+
         const fs_std::path codeDir = dir.path() / "code";
         const fs_std::path metaXml = dir.path() / "meta" / "meta.xml";
-        if (!fs_std::exists(codeDir, ec) || !fs_std::exists(metaXml, ec)) continue;
+        std::error_code checkEc;
+        if (!fs_std::is_directory(codeDir, checkEc) || checkEc) continue;
+        checkEc.clear();
+        if (!fs_std::is_regular_file(metaXml, checkEc) || checkEc) continue;
 
         GameEntry entry;
         entry.platform = Platform::WiiU;
@@ -544,36 +671,54 @@ void Fat32Scanner::scanWiiULoadiine(std::vector<GameEntry>& out) {
         entry.titleId = extractBracketId(entry.title);
         entry.rootPath = codeDir.string();
 
-        for (const auto& f : fs_std::recursive_directory_iterator(dir.path(), ec)) {
-            if (!f.is_regular_file(ec)) continue;
-            const auto sz = f.file_size(ec);
-            entry.totalBytes += sz;
-            entry.largestFileBytes = std::max(entry.largestFileBytes, sz);
-            if (f.path().extension() == ".rpx") {
-                entry.parts.push_back(f.path().filename().string());
+        std::error_code recEc;
+        fs_std::recursive_directory_iterator recIt(dir.path(), opts, recEc);
+        if (!recEc) {
+            for (const auto& f : recIt) {
+                std::error_code fEc;
+                if (!f.is_regular_file(fEc) || fEc) continue;
+                fEc.clear();
+                const auto sz = f.file_size(fEc);
+                if (fEc) continue;
+                entry.totalBytes += sz;
+                entry.largestFileBytes = std::max(entry.largestFileBytes, sz);
+                if (toLowerAscii(f.path().extension().string()) == ".rpx") {
+                    entry.parts.push_back(f.path().filename().string());
+                }
             }
         }
 
+        std::sort(entry.parts.begin(), entry.parts.end());
         entry.status = evaluateFat32Safety(entry.format, entry.largestFileBytes, entry.parts.size());
         out.push_back(std::move(entry));
     }
 }
 
 void Fat32Scanner::scanWiiUWua(std::vector<GameEntry>& out) {
-    const fs_std::path base = fs_std::path(mountPoint_) / std::string(config::kWiiUWuaDir.substr(1));
+    const fs_std::path base = joinMount(mountPoint_, config::kWiiUWuaDir);
     std::error_code ec;
-    if (!fs_std::exists(base, ec)) return;
+    if (!fs_std::is_directory(base, ec) || ec) return;
 
-    for (const auto& f : fs_std::directory_iterator(base, ec)) {
-        if (!f.is_regular_file(ec) || f.path().extension() != ".wua") continue;
+    const auto opts = fs_std::directory_options::skip_permission_denied;
+    fs_std::directory_iterator baseIt(base, opts, ec);
+    if (ec) return;
+
+    for (const auto& f : baseIt) {
+        ec.clear();
+        if (!f.is_regular_file(ec) || ec) continue;
+        if (toLowerAscii(f.path().extension().string()) != ".wua") continue;
+        ec.clear();
+        const auto sz = f.file_size(ec);
+        if (ec) continue;
+
         GameEntry entry;
         entry.platform = Platform::WiiU;
         entry.format = GameFormat::WuaArchive;
         entry.title = f.path().stem().string();
         entry.titleId = extractBracketId(entry.title);
         entry.rootPath = f.path().string();
-        entry.totalBytes = f.file_size(ec);
-        entry.largestFileBytes = entry.totalBytes;
+        entry.totalBytes = sz;
+        entry.largestFileBytes = sz;
         entry.parts.push_back(f.path().filename().string());
         entry.status = evaluateFat32Safety(entry.format, entry.largestFileBytes, 1);
         out.push_back(std::move(entry));
@@ -581,23 +726,36 @@ void Fat32Scanner::scanWiiUWua(std::vector<GameEntry>& out) {
 }
 
 void Fat32Scanner::scanWiiWbfs(std::vector<GameEntry>& out) {
-    const fs_std::path base = fs_std::path(mountPoint_) / std::string(config::kWiiWbfsDir.substr(1));
+    const fs_std::path base = joinMount(mountPoint_, config::kWiiWbfsDir);
     std::error_code ec;
-    if (!fs_std::exists(base, ec)) return;
+    if (!fs_std::is_directory(base, ec) || ec) return;
 
-    for (const auto& dir : fs_std::directory_iterator(base, ec)) {
-        if (!dir.is_directory(ec)) continue;
+    const auto opts = fs_std::directory_options::skip_permission_denied;
+    fs_std::directory_iterator baseIt(base, opts, ec);
+    if (ec) return;
+
+    for (const auto& dir : baseIt) {
+        ec.clear();
+        if (!dir.is_directory(ec) || ec) continue;
+
         GameEntry entry;
         entry.platform = Platform::Wii;
         entry.format = GameFormat::Wbfs;
         entry.title = dir.path().filename().string();
         entry.titleId = extractBracketId(entry.title);
 
-        for (const auto& f : fs_std::directory_iterator(dir.path(), ec)) {
-            if (!f.is_regular_file(ec)) continue;
-            const auto ext = f.path().extension().string();
-            if (ext == ".wbfs" || (ext.size() == 5 && ext.rfind(".wbf", 0) == 0)) {
-                const auto sz = f.file_size(ec);
+        std::error_code subEc;
+        fs_std::directory_iterator subIt(dir.path(), opts, subEc);
+        if (subEc) continue;
+
+        for (const auto& f : subIt) {
+            std::error_code fEc;
+            if (!f.is_regular_file(fEc) || fEc) continue;
+            const auto ext = toLowerAscii(f.path().extension().string());
+            if (ext == ".wbfs" || isWbfsSplitExtension(ext)) {
+                fEc.clear();
+                const auto sz = f.file_size(fEc);
+                if (fEc) continue;
                 entry.totalBytes += sz;
                 entry.largestFileBytes = std::max(entry.largestFileBytes, sz);
                 entry.parts.push_back(f.path().filename().string());
@@ -607,7 +765,7 @@ void Fat32Scanner::scanWiiWbfs(std::vector<GameEntry>& out) {
             }
         }
 
-        if (!entry.parts.empty()) {
+        if (!entry.parts.empty() && !entry.rootPath.empty()) {
             std::sort(entry.parts.begin(), entry.parts.end());
             entry.status = evaluateFat32Safety(entry.format, entry.largestFileBytes, entry.parts.size());
             out.push_back(std::move(entry));
@@ -616,20 +774,36 @@ void Fat32Scanner::scanWiiWbfs(std::vector<GameEntry>& out) {
 }
 
 void Fat32Scanner::scanWiiIso(std::vector<GameEntry>& out) {
-    const fs_std::path base = fs_std::path(mountPoint_) / std::string(config::kWiiIsoDir.substr(1));
+    const fs_std::path base = joinMount(mountPoint_, config::kWiiIsoDir);
     std::error_code ec;
-    if (!fs_std::exists(base, ec)) return;
+    if (!fs_std::is_directory(base, ec) || ec) return;
 
-    for (const auto& f : fs_std::recursive_directory_iterator(base, ec)) {
-        if (!f.is_regular_file(ec) || f.path().extension() != ".iso") continue;
+    const auto opts = fs_std::directory_options::skip_permission_denied;
+    fs_std::recursive_directory_iterator baseIt(base, opts, ec);
+    if (ec) return;
+
+    for (const auto& f : baseIt) {
+        ec.clear();
+        if (!f.is_regular_file(ec) || ec) continue;
+        if (toLowerAscii(f.path().extension().string()) != ".iso") continue;
+        ec.clear();
+        const auto sz = f.file_size(ec);
+        if (ec) continue;
+
+        const fs_std::path parent = f.path().parent_path();
+        const bool isDirectlyInBase = (parent.lexically_normal() == base.lexically_normal());
+
         GameEntry entry;
         entry.platform = Platform::Wii;
         entry.format = GameFormat::Iso;
-        entry.title = f.path().parent_path().filename().string();
+        entry.title = isDirectlyInBase ? f.path().stem().string() : parent.filename().string();
         entry.titleId = extractBracketId(entry.title);
+        if (entry.titleId == "UNKN00") {
+            entry.titleId = extractBracketId(f.path().stem().string());
+        }
         entry.rootPath = f.path().string();
-        entry.totalBytes = f.file_size(ec);
-        entry.largestFileBytes = entry.totalBytes;
+        entry.totalBytes = sz;
+        entry.largestFileBytes = sz;
         entry.parts.push_back(f.path().filename().string());
         entry.status = evaluateFat32Safety(entry.format, entry.largestFileBytes, 1);
         out.push_back(std::move(entry));
@@ -694,17 +868,24 @@ LaunchResult launchVwiiForwarder(const std::string& forwarderId4);
 
 #include <sysapp/launch.h>
 #include <sysapp/title.h>
-#include <cstring>
+#include <cctype>
 
 namespace fatloader::launcher {
 
 namespace {
 
+bool isValidForwarderId(const std::string& id4) {
+    if (id4.size() != 4) return false;
+    for (unsigned char ch : id4) {
+        if (!std::isalnum(ch)) return false;
+    }
+    return true;
+}
+
 std::uint64_t makeVwiiChannelTitleId(const std::string& id4) {
     std::uint32_t low = 0;
     for (std::size_t i = 0; i < 4; ++i) {
-        const unsigned char ch = i < id4.size() ? static_cast<unsigned char>(id4[i]) : 'U';
-        low = (low << 8) | ch;
+        low = (low << 8) | static_cast<unsigned char>(id4[i]);
     }
     return 0x0001000100000000ULL | static_cast<std::uint64_t>(low);
 }
@@ -712,11 +893,15 @@ std::uint64_t makeVwiiChannelTitleId(const std::string& id4) {
 } // namespace
 
 LaunchResult launchVwiiForwarder(const std::string& forwarderId4) {
-    if (forwarderId4.size() != 4) {
-        return {false, "Identifiant de forwarder vWii invalide (4 caracteres requis, ex. UNEO)."};
+    if (!isValidForwarderId(forwarderId4)) {
+        return {false, "Identifiant de forwarder vWii invalide (4 car. alphanumeriques, ex. UNEO)."};
     }
 
     const std::uint64_t vwiiTid = makeVwiiChannelTitleId(forwarderId4);
+    if (!SYSCheckTitleExists(vwiiTid)) {
+        return {false, "Forwarder vWii introuvable (" + forwarderId4 + "). Installez la chaine WAD."};
+    }
+
     // Prerequis vWii : forwarder (${escapeCppString(config.vwiiLoaderName)}) + cIOS d2x v11
     _SYSLaunchTitleWithStdArgsInNoSplash(vwiiTid, nullptr);
     return {true, "Transition vers vWii initiee (" + forwarderId4 + ")."};
@@ -746,6 +931,8 @@ LaunchResult launchGame(const fs::GameEntry& game) {
 
   const gamepadUiHpp = `#pragma once
 #include "fs/fat32_scanner.hpp"
+#include <cstddef>
+#include <string>
 #include <vector>
 
 namespace fatloader::ui {
@@ -763,6 +950,10 @@ struct UiState {
     std::string statusMessage;
 };
 
+/** Retourne les indices dans state.games correspondant au filtre actif. */
+std::vector<std::size_t> getFilteredIndices(const UiState& state);
+
+void setScreenBuffers(void* tvBuf, std::size_t tvSize, void* drcBuf, std::size_t drcSize);
 void renderFrame(const UiState& state);
 
 } // namespace fatloader::ui
@@ -771,13 +962,23 @@ void renderFrame(const UiState& state);
   const gamepadUiCpp = `#include "gamepad_ui.hpp"
 #include "config/loader_config.hpp"
 
+#include <coreinit/cache.h>
 #include <coreinit/screen.h>
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
 namespace fatloader::ui {
 
 namespace {
+
+constexpr std::size_t kMaxVisibleRows = 12;
+constexpr std::size_t kMaxStatusChars = 74;
+
+void* gTvBuf = nullptr;
+std::size_t gTvSize = 0;
+void* gDrcBuf = nullptr;
+std::size_t gDrcSize = 0;
 
 const char* formatStatus(fs::Fat32Status status) {
     switch (status) {
@@ -788,65 +989,126 @@ const char* formatStatus(fs::Fat32Status status) {
     return "[?]";
 }
 
+const char* formatFilter(PlatformFilter filter) {
+    switch (filter) {
+        case PlatformFilter::All:  return "Tous";
+        case PlatformFilter::WiiU: return "Wii U";
+        case PlatformFilter::Wii:  return "Wii";
+    }
+    return "Tous";
+}
+
 void drawConsoleLine(OSScreenID screen, int row, const char* text) {
     OSScreenPutFontEx(screen, 0, row, text);
 }
 
+std::string truncateLine(const std::string& text, std::size_t maxChars) {
+    if (text.size() <= maxChars) return text;
+    return text.substr(0, maxChars - 3) + "...";
+}
+
 } // namespace
+
+std::vector<std::size_t> getFilteredIndices(const UiState& state) {
+    std::vector<std::size_t> indices;
+    indices.reserve(state.games.size());
+    for (std::size_t i = 0; i < state.games.size(); ++i) {
+        const auto platform = state.games[i].platform;
+        if (state.filter == PlatformFilter::WiiU && platform != fs::Platform::WiiU) continue;
+        if (state.filter == PlatformFilter::Wii && platform != fs::Platform::Wii) continue;
+        indices.push_back(i);
+    }
+    return indices;
+}
+
+void setScreenBuffers(void* tvBuf, std::size_t tvSize, void* drcBuf, std::size_t drcSize) {
+    gTvBuf = tvBuf;
+    gTvSize = tvSize;
+    gDrcBuf = drcBuf;
+    gDrcSize = drcSize;
+}
 
 void renderFrame(const UiState& state) {
     OSScreenClearBufferEx(SCREEN_TV, 0x0F172A00);
-    OSScreenClearBufferEx(SCREEN_DRC, 0x0F172A00);
+    if constexpr (config::kGamepadMirror) {
+        OSScreenClearBufferEx(SCREEN_DRC, 0x0F172A00);
+    }
+
+    const std::vector<std::size_t> filtered = getFilteredIndices(state);
+    const std::size_t safeSelected = filtered.empty()
+        ? 0
+        : std::min(state.selectedIndex, filtered.size() - 1);
 
     const std::string header = "FATLoader U v" + std::string(config::kSimVer) +
                                " | SD:" + std::string(config::kEnvironment) +
-                               " -> USB:" + std::string(config::kUsbMountPoint);
+                               " -> USB:" + std::string(config::kUsbMountPoint) +
+                               " | " + formatFilter(state.filter);
     drawConsoleLine(SCREEN_TV, 0, header.c_str());
-    drawConsoleLine(SCREEN_DRC, 0, header.c_str());
-
-    const char* controls = "[A] Lancer  [R] Split auto >4Go  [X] Filtre  [Y] Rescan USB  [HOME] Quitter";
-    drawConsoleLine(SCREEN_TV, 1, controls);
-    drawConsoleLine(SCREEN_DRC, 1, controls);
-
-    int row = 3;
-    std::size_t idx = 0;
-    for (const auto& game : state.games) {
-        if (state.filter == PlatformFilter::WiiU && game.platform != fs::Platform::WiiU) continue;
-        if (state.filter == PlatformFilter::Wii && game.platform != fs::Platform::Wii) continue;
-
-        const bool selected = (idx == state.selectedIndex);
-        char line[128];
-        std::snprintf(
-            line,
-            sizeof(line),
-            "%s %-5s %-27.27s [%s] %s",
-            selected ? ">" : " ",
-            game.platform == fs::Platform::WiiU ? "Wii U" : "Wii  ",
-            game.title.c_str(),
-            game.titleId.c_str(),
-            formatStatus(game.status)
-        );
-        drawConsoleLine(SCREEN_TV, row, line);
-        if constexpr (config::kGamepadMirror) {
-            drawConsoleLine(SCREEN_DRC, row, line);
-        }
-        ++row;
-        ++idx;
-        if (row > 14) break;
+    if constexpr (config::kGamepadMirror) {
+        drawConsoleLine(SCREEN_DRC, 0, header.c_str());
     }
 
-    if (state.games.empty()) {
-        drawConsoleLine(SCREEN_TV, 4, "Aucun jeu detecte sur le peripherique USB FAT32.");
-        drawConsoleLine(SCREEN_DRC, 4, "App lancee depuis la carte SD (FAT32 MBR). Verifiez le cable Y USB.");
+    const char* controls = "[A] Lancer  [R] Split auto >4Go  [X] Filtre  [Y] Rescan  [HOME] Quitter";
+    drawConsoleLine(SCREEN_TV, 1, controls);
+    if constexpr (config::kGamepadMirror) {
+        drawConsoleLine(SCREEN_DRC, 1, controls);
+    }
+
+    if (filtered.empty()) {
+        drawConsoleLine(SCREEN_TV, 4, "Aucun jeu affiche pour ce filtre sur l'USB FAT32.");
+        if constexpr (config::kGamepadMirror) {
+            drawConsoleLine(SCREEN_DRC, 4, "App SD (FAT32 MBR). Verifiez le filtre ou le cable Y USB.");
+        }
+    } else {
+        // Fenetre glissante pour afficher la selection meme au-dela de 12 titres
+        std::size_t startIdx = 0;
+        if (safeSelected >= kMaxVisibleRows) {
+            startIdx = safeSelected - kMaxVisibleRows + 1;
+        }
+        const std::size_t endIdx = std::min(filtered.size(), startIdx + kMaxVisibleRows);
+
+        int row = 3;
+        for (std::size_t pos = startIdx; pos < endIdx; ++pos) {
+            const auto& game = state.games[filtered[pos]];
+            const bool selected = (pos == safeSelected);
+            char line[128];
+            std::snprintf(
+                line,
+                sizeof(line),
+                "%s %-5s %-27.27s [%s] %s",
+                selected ? ">" : " ",
+                game.platform == fs::Platform::WiiU ? "Wii U" : "Wii  ",
+                game.title.c_str(),
+                game.titleId.c_str(),
+                formatStatus(game.status)
+            );
+            drawConsoleLine(SCREEN_TV, row, line);
+            if constexpr (config::kGamepadMirror) {
+                drawConsoleLine(SCREEN_DRC, row, line);
+            }
+            ++row;
+        }
     }
 
     if (!state.statusMessage.empty()) {
-        drawConsoleLine(SCREEN_TV, 16, state.statusMessage.c_str());
-        drawConsoleLine(SCREEN_DRC, 16, state.statusMessage.c_str());
+        const std::string statusLine = truncateLine(state.statusMessage, kMaxStatusChars);
+        drawConsoleLine(SCREEN_TV, 16, statusLine.c_str());
+        if constexpr (config::kGamepadMirror) {
+            drawConsoleLine(SCREEN_DRC, 16, statusLine.c_str());
+        }
     }
 
+    if (gTvBuf && gTvSize > 0) {
+        DCFlushRange(gTvBuf, gTvSize);
+    }
     OSScreenFlipBuffersEx(SCREEN_TV);
-    OSScreenFlipBuffersEx(SCREEN_DRC);
+
+    if constexpr (config::kGamepadMirror) {
+        if (gDrcBuf && gDrcSize > 0) {
+            DCFlushRange(gDrcBuf, gDrcSize);
+        }
+        OSScreenFlipBuffersEx(SCREEN_DRC);
+    }
 }
 
 } // namespace fatloader::ui
@@ -862,31 +1124,39 @@ void renderFrame(const UiState& state) {
 #include <mocha/mocha.h>
 #include <vpad/input.h>
 #include <whb/proc.h>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 
 namespace {
 
-bool mountExternalUsbFat32() {
-    // Sous Aroma, l'application .wuhb tourne depuis la carte SD (fs:/vol/external01).
-    // libmocha initialise le canal d'acces etendue pour monter le second peripherique USB FAT32.
-    if (Mocha_InitLibrary() != MOCHA_RESULT_SUCCESS) {
-        return false;
+bool mountExternalUsbFat32(bool& mochaInitialized) {
+    // Sous ${escapeCppString(config.environment)}, l'application ${escapeCppString(targetArtifact)} tourne depuis la carte SD (fs:/vol/external01).
+    // libmocha initialise le canal d'acces etendu pour monter le second peripherique USB FAT32.
+    if (!mochaInitialized) {
+        if (Mocha_InitLibrary() != MOCHA_RESULT_SUCCESS) {
+            return false;
+        }
+        mochaInitialized = true;
     }
     // Le montage concret de ${escapeCppString(config.usbMountPoint)} s'appuie sur le driver
     // FAT32 / fatfs (partition USB MBR non chiffree) ou le plugin USB-FAT32 actif.
     const std::string usbRoot = std::string(fatloader::config::kUsbMountPoint);
     std::error_code ec;
-    return std::filesystem::exists(usbRoot, ec);
+    return std::filesystem::exists(usbRoot, ec) && !ec;
 }
 
-void triggerAutoSplit(fatloader::fs::GameEntry& game,
+bool triggerAutoSplit(fatloader::fs::GameEntry& game,
                       fatloader::ui::UiState& state) {
+    if (game.format == fatloader::fs::GameFormat::LoadiineFolder) {
+        state.statusMessage = "Dossier Loadiine incompatible avec le decoupage brut : reconvertissez le fichier > 4 Gio.";
+        return false;
+    }
+
     const std::filesystem::path src(game.rootPath);
     const std::string outDir = src.parent_path().string();
-    const bool isWbfs = (game.format == fatloader::fs::GameFormat::Wbfs ||
-                         game.format == fatloader::fs::GameFormat::Iso);
+    const bool isWbfs = (game.format == fatloader::fs::GameFormat::Wbfs);
 
     const auto outcome = fatloader::fs::splitFileIfNeeded(
         game.rootPath,
@@ -912,11 +1182,22 @@ void triggerAutoSplit(fatloader::fs::GameEntry& game,
     );
 
     state.statusMessage = outcome.message;
-    if (outcome.ok && outcome.wasSplit) {
-        game.parts = outcome.createdParts;
+    if (!outcome.ok) {
+        return false;
+    }
+    if (outcome.wasSplit) {
+        game.parts.clear();
+        for (const auto& fullPath : outcome.createdParts) {
+            game.parts.push_back(std::filesystem::path(fullPath).filename().string());
+        }
+        std::sort(game.parts.begin(), game.parts.end());
+        if (!outcome.createdParts.empty()) {
+            game.rootPath = outcome.createdParts.front();
+        }
         game.largestFileBytes = fatloader::config::kWbfsSplitBytes;
         game.status = fatloader::fs::Fat32Status::Ready;
     }
+    return true;
 }
 
 } // namespace
@@ -929,30 +1210,45 @@ int main() {
     const std::size_t drcSize = (OSScreenGetBufferSizeEx(SCREEN_DRC) + 0xFF) & ~static_cast<std::size_t>(0xFF);
     void* tvBuf  = std::aligned_alloc(0x100, tvSize);
     void* drcBuf = std::aligned_alloc(0x100, drcSize);
+    if (!tvBuf || !drcBuf) {
+        OSScreenShutdown();
+        std::free(tvBuf);
+        std::free(drcBuf);
+        WHBProcShutdown();
+        return 1;
+    }
+
     OSScreenSetBufferEx(SCREEN_TV, tvBuf);
     OSScreenSetBufferEx(SCREEN_DRC, drcBuf);
     OSScreenEnableEx(SCREEN_TV, true);
-    OSScreenEnableEx(SCREEN_DRC, true);
+    OSScreenEnableEx(SCREEN_DRC, fatloader::config::kGamepadMirror);
+    fatloader::ui::setScreenBuffers(tvBuf, tvSize, drcBuf, drcSize);
 
-    const bool usbReady = mountExternalUsbFat32();
+    bool mochaInitialized = false;
+    bool usbReady = mountExternalUsbFat32(mochaInitialized);
 
     fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
     fatloader::ui::UiState state;
     state.games = scanner.scanAll();
     state.statusMessage = usbReady && scanner.isMountAccessible()
-        ? "USB FAT32 monte depuis l'app SD Aroma."
+        ? "USB FAT32 monte depuis l'app SD ${escapeCppString(config.environment)}."
         : "Branchez le disque USB FAT32 sur " + std::string(fatloader::config::kUsbMountPoint);
 
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
 
     while (WHBProcIsRunning()) {
+        const auto filtered = fatloader::ui::getFilteredIndices(state);
+        if (!filtered.empty() && state.selectedIndex >= filtered.size()) {
+            state.selectedIndex = filtered.size() - 1;
+        }
+
         VPADRead(VPAD_CHAN_0, &vpadStatus, 1, &vpadError);
         if (vpadError == VPAD_READ_SUCCESS) {
-            if (vpadStatus.trigger & VPAD_BUTTON_DOWN && !state.games.empty()) {
-                state.selectedIndex = (state.selectedIndex + 1) % state.games.size();
-            } else if (vpadStatus.trigger & VPAD_BUTTON_UP && !state.games.empty()) {
-                state.selectedIndex = (state.selectedIndex + state.games.size() - 1) % state.games.size();
+            if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
+                state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
+                state.selectedIndex = (state.selectedIndex + filtered.size() - 1) % filtered.size();
             } else if (vpadStatus.trigger & VPAD_BUTTON_X) {
                 if (state.filter == fatloader::ui::PlatformFilter::All)
                     state.filter = fatloader::ui::PlatformFilter::WiiU;
@@ -962,26 +1258,34 @@ int main() {
                     state.filter = fatloader::ui::PlatformFilter::All;
                 state.selectedIndex = 0;
             } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
+                usbReady = mountExternalUsbFat32(mochaInitialized);
                 state.games = scanner.scanAll();
                 state.selectedIndex = 0;
-                state.statusMessage = "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres).";
-            } else if (vpadStatus.trigger & VPAD_BUTTON_R && !state.games.empty()) {
-                triggerAutoSplit(state.games[state.selectedIndex], state);
-            } else if (vpadStatus.trigger & VPAD_BUTTON_A && !state.games.empty()) {
-                auto& current = state.games[state.selectedIndex];
+                state.statusMessage = usbReady
+                    ? "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres)."
+                    : "Peripherique USB FAT32 introuvable.";
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
+                triggerAutoSplit(state.games[filtered[state.selectedIndex]], state);
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_A) && !filtered.empty()) {
+                auto& current = state.games[filtered[state.selectedIndex]];
+                bool canLaunch = true;
                 if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
                     fatloader::config::kAutoSplitOver4Gb) {
-                    triggerAutoSplit(current, state);
+                    canLaunch = triggerAutoSplit(current, state);
                 }
-                const auto res = fatloader::launcher::launchGame(current);
-                state.statusMessage = res.message;
+                if (canLaunch) {
+                    const auto res = fatloader::launcher::launchGame(current);
+                    state.statusMessage = res.message;
+                }
             }
         }
 
         fatloader::ui::renderFrame(state);
     }
 
-    Mocha_DeInitLibrary();
+    if (mochaInitialized) {
+        Mocha_DeInitLibrary();
+    }
     OSScreenShutdown();
     std::free(tvBuf);
     std::free(drcBuf);
@@ -995,8 +1299,8 @@ int main() {
   <name>FATLoader U</name>
   <coder>FATLoader U</coder>
   <version>${escapeXml(simver.version)}</version>
-  <release_date>20261220120000</release_date>
-  <short_description>Lanceur SD Aroma vers USB FAT32 avec decoupage 4 Go</short_description>
+  <release_date>20261224120000</release_date>
+  <short_description>Lanceur SD ${escapeXml(config.environment)} vers USB FAT32 avec decoupage 4 Go</short_description>
   <long_description>Installe sur la carte SD FAT32 de la Wii U sous ${escapeXml(config.environment)} (${escapeXml(targetArtifact)}), monte un second peripherique USB externe FAT32 via libmocha (${escapeXml(config.usbMountPoint)}) et decoupe automatiquement les fichiers > 4 Gio.</long_description>
   <category>loader</category>
 </app>

@@ -71,8 +71,14 @@ export function LaunchModal({
           },
           {
             code: '03',
-            label: `Redirection FS vers ${game.usbPath}`,
-            detail: `Redirection virtuelle /vol/code et /vol/content vers le disque externe`,
+            label:
+              game.format === 'wua'
+                ? `Vérification de l’archive WUA`
+                : `Redirection FS vers ${game.usbPath}`,
+            detail:
+              game.format === 'wua'
+                ? `Segments disponibles : ${game.splitParts.join(', ')} (ou extraction Loadiine via cdecrypt)`
+                : `Redirection virtuelle /vol/code et /vol/content vers le disque externe`,
           },
           {
             code: '04',
@@ -119,6 +125,9 @@ export function LaunchModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="launch-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">

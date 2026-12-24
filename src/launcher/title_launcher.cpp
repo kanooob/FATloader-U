@@ -3,17 +3,24 @@
 
 #include <sysapp/launch.h>
 #include <sysapp/title.h>
-#include <cstring>
+#include <cctype>
 
 namespace fatloader::launcher {
 
 namespace {
 
+bool isValidForwarderId(const std::string& id4) {
+    if (id4.size() != 4) return false;
+    for (unsigned char ch : id4) {
+        if (!std::isalnum(ch)) return false;
+    }
+    return true;
+}
+
 std::uint64_t makeVwiiChannelTitleId(const std::string& id4) {
     std::uint32_t low = 0;
     for (std::size_t i = 0; i < 4; ++i) {
-        const unsigned char ch = i < id4.size() ? static_cast<unsigned char>(id4[i]) : 'U';
-        low = (low << 8) | ch;
+        low = (low << 8) | static_cast<unsigned char>(id4[i]);
     }
     return 0x0001000100000000ULL | static_cast<std::uint64_t>(low);
 }
@@ -21,11 +28,15 @@ std::uint64_t makeVwiiChannelTitleId(const std::string& id4) {
 } // namespace
 
 LaunchResult launchVwiiForwarder(const std::string& forwarderId4) {
-    if (forwarderId4.size() != 4) {
-        return {false, "Identifiant de forwarder vWii invalide (4 caracteres requis, ex. UNEO)."};
+    if (!isValidForwarderId(forwarderId4)) {
+        return {false, "Identifiant de forwarder vWii invalide (4 car. alphanumeriques, ex. UNEO)."};
     }
 
     const std::uint64_t vwiiTid = makeVwiiChannelTitleId(forwarderId4);
+    if (!SYSCheckTitleExists(vwiiTid)) {
+        return {false, "Forwarder vWii introuvable (" + forwarderId4 + "). Installez la chaine WAD."};
+    }
+
     // Prerequis vWii : forwarder (USB Loader GX) + cIOS d2x v11
     _SYSLaunchTitleWithStdArgsInNoSplash(vwiiTid, nullptr);
     return {true, "Transition vers vWii initiee (" + forwarderId4 + ")."};

@@ -1,13 +1,13 @@
 # Changelog — FATLoader U
 
-## [0.11.2] — 2026-12-20 (Bêta pré-console)
+## [0.11.3] — 2026-12-24 (Bêta pré-console)
 
 > Versioning calculé automatiquement par auto-évaluation SimVer (`MAJOR.MINOR.PATCH`).
 
 ### Justification
-Auto-évaluation maintenue en 0.11.2 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées, mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.
+Auto-évaluation maintenue en 0.11.3 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées (3 correctif(s) validés), mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.
 
-### Critères validés (13/15)
+### Critères validés (14/16)
 - [x] Paquet Aroma .wuhb sur carte SD (FAT32 MBR)
 - [x] Séparation SD (fs:/vol/external01) et USB FAT32 (libmocha)
 - [x] Analyseur Wii U (code/content/meta & .wua)
@@ -21,6 +21,7 @@ Auto-évaluation maintenue en 0.11.2 (Bêta pré-console) : 11/11 fonctionnalit�
 - [x] Synchronisation config.ini ↔ code généré
 - [x] Tests unitaires déterministes (FAT32, split & SimVer)
 - [x] Correctif chemins CMake/Makefile libmocha & ordre de link
+- [x] Audit complet & correctifs critiques (C++ & React)
 
 ### En attente avant 1.0.0
 - [ ] Compilation réelle devkitPPC / .wuhb vérifiée *(en attente de validation terrain)*

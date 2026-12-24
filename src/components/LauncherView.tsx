@@ -29,7 +29,7 @@ interface LauncherViewProps {
   onLaunchGame: (game: GameEntry) => void;
   onOpenAddModal: () => void;
   onDeleteGame: (id: string) => void;
-  onImportGames: (games: GameEntry[]) => void;
+  onImportGames: (games: GameEntry[]) => number;
   onOpenDiagnostics: (game: GameEntry) => void;
   onAutoSplitGame: (game: GameEntry) => void;
   onResetLibrary: () => void;
@@ -54,15 +54,27 @@ export function LauncherView({
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const stats = useMemo(() => {
-    const totalBytes = games.reduce((sum, g) => sum + g.totalBytes, 0);
-    const wiiuCount = games.filter((g) => g.platform === 'wiiu').length;
-    const wiiCount = games.filter((g) => g.platform === 'wii').length;
-    const attentionCount = games.filter(
-      (g) => evaluateCompatibility(g.platform, g.format, g.largestFileBytes, g.splitParts.length) !== 'compatible'
-    ).length;
-    return { totalBytes, wiiuCount, wiiCount, attentionCount };
+  const statusByGameId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateCompatibility>>();
+    for (const g of games) {
+      map.set(g.id, evaluateCompatibility(g.platform, g.format, g.largestFileBytes, g.splitParts.length));
+    }
+    return map;
   }, [games]);
+
+  const stats = useMemo(() => {
+    let totalBytes = 0;
+    let wiiuCount = 0;
+    let wiiCount = 0;
+    let attentionCount = 0;
+    for (const g of games) {
+      totalBytes += g.totalBytes;
+      if (g.platform === 'wiiu') wiiuCount += 1;
+      else wiiCount += 1;
+      if (statusByGameId.get(g.id) !== 'compatible') attentionCount += 1;
+    }
+    return { totalBytes, wiiuCount, wiiCount, attentionCount };
+  }, [games, statusByGameId]);
 
   const filteredGames = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -81,19 +93,21 @@ export function LauncherView({
       if (sortBy === 'size') return b.totalBytes - a.totalBytes;
       if (sortBy === 'compat') {
         const rank = { incompatible: 0, split_required: 1, compatible: 2 };
-        const sa = evaluateCompatibility(a.platform, a.format, a.largestFileBytes, a.splitParts.length);
-        const sb = evaluateCompatibility(b.platform, b.format, b.largestFileBytes, b.splitParts.length);
+        const sa = statusByGameId.get(a.id) ?? 'compatible';
+        const sb = statusByGameId.get(b.id) ?? 'compatible';
         return rank[sa] - rank[sb] || a.title.localeCompare(b.title);
       }
       return a.title.localeCompare(b.title);
     });
     return sorted;
-  }, [games, filter, search, sortBy]);
+  }, [games, filter, search, sortBy, statusByGameId]);
 
   const selectedGame = useMemo(
     () => filteredGames.find((g) => g.id === selectedGameId) ?? filteredGames[0] ?? null,
     [filteredGames, selectedGameId]
   );
+
+  const selectedGameStatus = selectedGame ? (statusByGameId.get(selectedGame.id) ?? 'compatible') : 'compatible';
 
   const handleFolderSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -108,8 +122,12 @@ export function LauncherView({
       );
       return;
     }
-    onImportGames(found);
-    setScanMessage(`${found.length} jeu(x) détecté(s) et ajouté(s) depuis votre dossier USB.`);
+    const addedCount = onImportGames(found);
+    setScanMessage(
+      addedCount > 0
+        ? `${addedCount} jeu(x) ajouté(s) (${found.length} détecté(s)) depuis votre dossier USB.`
+        : `${found.length} jeu(x) détecté(s), déjà présent(s) dans votre bibliothèque.`
+    );
   };
 
   return (
@@ -154,7 +172,10 @@ export function LauncherView({
                 className="hidden"
                 multiple
                 webkitdirectory=""
-                onChange={(e) => handleFolderSelected(e.target.files)}
+                onChange={(e) => {
+                  handleFolderSelected(e.target.files);
+                  e.target.value = '';
+                }}
               />
             </div>
             {scanMessage && (
@@ -309,12 +330,7 @@ export function LauncherView({
           {/* Cards grid */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:col-span-8">
             {filteredGames.map((game) => {
-              const status = evaluateCompatibility(
-                game.platform,
-                game.format,
-                game.largestFileBytes,
-                game.splitParts.length
-              );
+              const status = statusByGameId.get(game.id) ?? 'compatible';
               const isSelected = selectedGame?.id === game.id;
 
               return (
@@ -425,12 +441,7 @@ export function LauncherView({
                 </dl>
 
                 <div className="mt-5 flex flex-col gap-2.5">
-                  {evaluateCompatibility(
-                    selectedGame.platform,
-                    selectedGame.format,
-                    selectedGame.largestFileBytes,
-                    selectedGame.splitParts.length
-                  ) === 'split_required' && (
+                  {selectedGameStatus === 'split_required' && (
                     <button
                       type="button"
                       onClick={() => onAutoSplitGame(selectedGame)}
@@ -445,12 +456,7 @@ export function LauncherView({
                     type="button"
                     onClick={() => onLaunchGame(selectedGame)}
                     className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                      evaluateCompatibility(
-                        selectedGame.platform,
-                        selectedGame.format,
-                        selectedGame.largestFileBytes,
-                        selectedGame.splitParts.length
-                      ) === 'split_required'
+                      selectedGameStatus === 'split_required'
                         ? 'border border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                         : 'bg-[#007BA1] text-white hover:bg-[#006687]'
                     }`}

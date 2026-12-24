@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import type { GameEntry, GameFormat, Platform } from '../types';
 import {
@@ -25,6 +25,15 @@ export function AddGameModal({ open, onClose, onAdd }: AddGameModalProps) {
   const [splitPartsCount, setSplitPartsCount] = useState('1');
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const parsedSizeGb = Number(sizeGb.replace(',', '.'));
@@ -49,7 +58,7 @@ export function AddGameModal({ open, onClose, onAdd }: AddGameModalProps) {
     if (!idCheck.valid && idCheck.error) {
       nextErrors.titleId = idCheck.error;
     }
-    if (!Number.isFinite(parsedSizeGb) || parsedSizeGb <= 0 || parsedSizeGb > 64) {
+    if (!Number.isFinite(parsedSizeGb) || parsedSizeGb < 0.1 || parsedSizeGb > 64) {
       nextErrors.sizeGb = 'Saisissez une taille comprise entre 0,1 et 64 Gio.';
     }
 
@@ -100,6 +109,9 @@ export function AddGameModal({ open, onClose, onAdd }: AddGameModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-game-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">

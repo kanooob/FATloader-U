@@ -35,6 +35,9 @@ export function ExportGuideModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="export-guide-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">

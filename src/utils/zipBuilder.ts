@@ -47,7 +47,7 @@ export function buildZipBytes(entries: ZipEntryInput[]): Uint8Array {
   const dosDate = ((2026 - 1980) << 9) | (12 << 5) | 20;
 
   for (const entry of entries) {
-    const cleanPath = entry.path.replace(/^\/+/, '');
+    const cleanPath = entry.path.replace(/\\/g, '/').replace(/^\/+/, '');
     const nameBytes = encoder.encode(cleanPath);
     const dataBytes = encoder.encode(entry.content);
     const checksum = crc32(dataBytes);
@@ -121,5 +121,5 @@ export function triggerZipDownload(filename: string, entries: ZipEntryInput[]): 
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

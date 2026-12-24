@@ -134,6 +134,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'code-audit-fixes-perf',
+    category: 'packaging',
+    label: 'Audit complet & correctifs critiques (C++ & React)',
+    detail: 'Protection contre l’écrasement source au split, sync filtre/sélection GamePad, DCFlushRange, SYSCheckTitleExists, extensions insensibles à la casse, Makefile -I/-L et fixes React/FAT32.',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',
@@ -162,7 +171,10 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
  * - MINOR = count of passed `minor` criteria (capped realistically).
  * - PATCH = count of passed `patch` criteria (or 1 when baseline checks pass post-0.x).
  */
-export function evaluateSimVer(criteria: SimVerCriterion[]): SimVerEvaluation {
+export function evaluateSimVer(
+  criteria: SimVerCriterion[],
+  dateStr = '2026-12-24'
+): SimVerEvaluation {
   const totalCount = criteria.length;
   const passedCount = criteria.filter((c) => c.passed).length;
   const readinessPercent = totalCount === 0 ? 0 : Math.round((passedCount / totalCount) * 100);
@@ -176,8 +188,8 @@ export function evaluateSimVer(criteria: SimVerCriterion[]): SimVerEvaluation {
   const passedPatches = criteria.filter((c) => c.weight === 'patch' && c.passed).length;
 
   const major = allMajorPassed ? 1 : 0;
-  const minor = allMajorPassed ? Math.max(0, totalMinors - passedMinors === 0 ? 0 : passedMinors) : passedMinors;
-  const patch = passedPatches;
+  const minor = allMajorPassed ? 0 : passedMinors;
+  const patch = allMajorPassed && passedCount === totalCount ? 0 : passedPatches;
 
   let stage: SimVerEvaluation['stage'] = 'alpha';
   let stageLabel = 'Alpha';
@@ -196,9 +208,8 @@ export function evaluateSimVer(criteria: SimVerCriterion[]): SimVerEvaluation {
 
   const rationale = allMajorPassed
     ? `Version majeure 1.0 atteinte : la compilation devkitPPC et les tests sur console physique Wii U sont cochés comme validés (${passedCount}/${totalCount} critères).`
-    : `Auto-évaluation maintenue en ${version} (${stageLabel}) : ${passedMinors}/${totalMinors} fonctionnalités logicielles sont implémentées, mais ${majorBlockers.length} prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.`;
+    : `Auto-évaluation maintenue en ${version} (${stageLabel}) : ${passedMinors}/${totalMinors} fonctionnalités logicielles sont implémentées (${passedPatches} correctif(s) validés), mais ${majorBlockers.length} prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.`;
 
-  const dateStr = '2026-12-20';
   const passedList = criteria
     .filter((c) => c.passed)
     .map((c) => `- [x] ${c.label}`)

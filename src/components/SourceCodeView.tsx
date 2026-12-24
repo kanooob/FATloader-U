@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, FileCode2 } from 'lucide-react';
 import type { HomebrewSourceFile } from '../types';
 
@@ -12,6 +12,15 @@ interface SourceCodeViewProps {
 export function SourceCodeView({ files, version, environment, onExportZip }: SourceCodeViewProps) {
   const [selectedPath, setSelectedPath] = useState<string>('src/main.cpp');
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeFile = useMemo(
     () => files.find((f) => f.path === selectedPath) ?? files[0],
@@ -23,8 +32,14 @@ export function SourceCodeView({ files, version, environment, onExportZip }: Sou
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(activeFile.content);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       // Fallback: ignore silently if clipboard blocked in sandbox
     }

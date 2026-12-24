@@ -1,5 +1,7 @@
 #pragma once
 #include "fs/fat32_scanner.hpp"
+#include <cstddef>
+#include <string>
 #include <vector>
 
 namespace fatloader::ui {
@@ -17,6 +19,10 @@ struct UiState {
     std::string statusMessage;
 };
 
+/** Retourne les indices dans state.games correspondant au filtre actif. */
+std::vector<std::size_t> getFilteredIndices(const UiState& state);
+
+void setScreenBuffers(void* tvBuf, std::size_t tvSize, void* drcBuf, std::size_t drcSize);
 void renderFrame(const UiState& state);
 
 } // namespace fatloader::ui

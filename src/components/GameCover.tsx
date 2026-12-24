@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Box, Compass, Disc3, Shield, Sparkles } from 'lucide-react';
 import type { GameEntry } from '../types';
 
@@ -9,6 +9,10 @@ interface GameCoverProps {
 
 export function GameCover({ game, className = 'aspect-square' }: GameCoverProps) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [game.coverImage]);
 
   const showImage = Boolean(game.coverImage) && !imgFailed;
 

@@ -98,3 +98,42 @@ test('applyAutoSplitToGame converts oversized Wii ISO into FAT32-ready WBFS spli
   assert.equal(evaluateCompatibility(split.platform, split.format, split.largestFileBytes, split.splitParts.length), 'compatible');
   assert.match(split.usbPath, /^usb:\/wbfs\//);
 });
+
+test('parseDirectoryFilesToGames groups non-6-char .wbf1 parts and detects region from index 3', () => {
+  const games = parseDirectoryFilesToGames([
+    { relativePath: 'wbfs/Bataille des Iles [RBDP01]/bataille.wbfs', size: WBFS_SPLIT_4GIB_BYTES },
+    { relativePath: 'wbfs/Bataille des Iles [RBDP01]/bataille.wbf1', size: 500_000_000 },
+    { relativePath: 'wbfs/Star Racer [RSRE01]/RSRE01.wbfs', size: 900_000_000 },
+    { relativePath: 'wbfs/Tokyo Drift [RTDJ01]/RTDJ01.wbfs', size: 800_000_000 },
+  ]);
+
+  assert.equal(games.length, 3);
+  const eur = games.find((g) => g.titleId === 'RBDP01');
+  assert.ok(eur);
+  assert.equal(eur.region, 'EUR');
+  assert.equal(eur.splitParts.length, 2);
+  assert.equal(eur.totalBytes, WBFS_SPLIT_4GIB_BYTES + 500_000_000);
+
+  assert.equal(games.find((g) => g.titleId === 'RSRE01')?.region, 'USA');
+  assert.equal(games.find((g) => g.titleId === 'RTDJ01')?.region, 'JPN');
+});
+
+test('applyAutoSplitToGame leaves files <= 4 GiB unchanged', () => {
+  const smallGame = {
+    id: 'small-1',
+    title: 'Small Game',
+    platform: 'wii' as const,
+    titleId: 'SMLE01',
+    region: 'USA' as const,
+    format: 'wbfs' as const,
+    totalBytes: 800_000_000,
+    largestFileBytes: 800_000_000,
+    usbPath: 'usb:/wbfs/Small Game [SMLE01]/SMLE01.wbfs',
+    splitParts: ['SMLE01.wbfs'],
+    year: 2010,
+    publisher: 'Test',
+    players: '1',
+  };
+  assert.equal(applyAutoSplitToGame(smallGame, '4gib-aligned', 32), smallGame);
+});
+

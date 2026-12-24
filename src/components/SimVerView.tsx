@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, RotateCcw } from 'lucide-react';
 import type { SimVerCriterion } from '../types';
 import type { SimVerEvaluation } from '../utils/simver';
@@ -25,12 +25,27 @@ export function SimVerView({
   onResetCriteria,
 }: SimVerViewProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopyChangelog = async () => {
     try {
       await navigator.clipboard.writeText(evaluation.changelogMarkdown);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       // ignore
     }

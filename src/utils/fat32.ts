@@ -262,17 +262,28 @@ export function parseDirectoryFilesToGames(files: ImportedFileDescriptor[]): Gam
     const filename = parts[parts.length - 1] || norm;
 
     // 1. Wii WBFS or split chunks (.wbfs, .wbf1, .wbf2...)
-    const wbfsMatch = filename.match(/^([A-Z0-9]{6})\.wbf([s1-9])$/i);
-    if (wbfsMatch || lower.endsWith('.wbfs')) {
-      const id = wbfsMatch ? wbfsMatch[1].toUpperCase() : filename.replace(/\.wbf[s1-9]$/i, '').slice(0, 6).toUpperCase().padEnd(6, '0');
-      const parentName = parts.length >= 2 ? parts[parts.length - 2] : id;
-      const cleanTitle = parentName.replace(/\s*\[[A-Z0-9]{6}\]\s*/i, '').trim() || id;
+    const wbfsIdMatch = filename.match(/^([A-Z0-9]{6})\.wbf([s1-9])$/i);
+    const isWbfsExt = /\.wbf([s1-9])$/i.test(lower);
+    if (wbfsIdMatch || isWbfsExt) {
+      const parentName = parts.length >= 2 ? parts[parts.length - 2] : '';
+      const parentBracketMatch = parentName.match(/\[([A-Z0-9]{6})\]/i);
+      const stem = filename.replace(/\.wbf[s1-9]$/i, '');
+      const id = wbfsIdMatch
+        ? wbfsIdMatch[1].toUpperCase()
+        : parentBracketMatch
+        ? parentBracketMatch[1].toUpperCase()
+        : stem.replace(/[^A-Z0-9]/gi, '').slice(0, 6).toUpperCase().padEnd(6, '0');
+      const displayParent = parentName || id;
+      const cleanTitle = displayParent.replace(/\s*\[[A-Z0-9]{6}\]\s*/i, '').trim() || id;
       const key = `wii-wbfs-${id}`;
       const existing = groups.get(key);
       if (existing) {
         existing.totalBytes += file.size;
         existing.largestFileBytes = Math.max(existing.largestFileBytes, file.size);
         existing.splitParts.push(filename);
+        if (lower.endsWith('.wbfs')) {
+          existing.usbPath = `usb:/wbfs/${displayParent}/${filename}`;
+        }
       } else {
         groups.set(key, {
           platform: 'wii',
@@ -282,7 +293,7 @@ export function parseDirectoryFilesToGames(files: ImportedFileDescriptor[]): Gam
           totalBytes: file.size,
           largestFileBytes: file.size,
           splitParts: [filename],
-          usbPath: `usb:/wbfs/${parentName}/${id}.wbfs`,
+          usbPath: `usb:/wbfs/${displayParent}/${lower.endsWith('.wbfs') ? filename : `${stem}.wbfs`}`,
         });
       }
       continue;
@@ -360,23 +371,35 @@ export function parseDirectoryFilesToGames(files: ImportedFileDescriptor[]): Gam
     }
   }
 
-  return Array.from(groups.values()).map((g, idx) => ({
-    id: `import-${Date.now()}-${idx}-${g.titleId}`,
-    title: g.title,
-    platform: g.platform,
-    titleId: g.titleId,
-    region: g.titleId.endsWith('P') || g.titleId.includes('EUR') ? 'EUR' : 'ALL',
-    format: g.format,
-    totalBytes: g.totalBytes,
-    largestFileBytes: g.largestFileBytes,
-    usbPath: g.usbPath,
-    splitParts: g.splitParts.sort(),
-    coverAccent: g.platform === 'wiiu' ? '#009AC7' : '#334155',
-    coverSymbol: g.platform === 'wiiu' ? 'cube' : 'disc',
-    year: new Date().getFullYear(),
-    publisher: 'Import USB local',
-    players: '—',
-    isLocalImport: true,
-    notes: 'Détecté depuis votre périphérique local via analyse du navigateur.',
-  }));
+  return Array.from(groups.values()).map((g, idx) => {
+    const regionCode = g.titleId.length === 6 ? g.titleId[3] : '';
+    const region: GameEntry['region'] =
+      regionCode === 'P' || regionCode === 'D' || regionCode === 'F' || regionCode === 'X'
+        ? 'EUR'
+        : regionCode === 'E'
+        ? 'USA'
+        : regionCode === 'J'
+        ? 'JPN'
+        : 'ALL';
+
+    return {
+      id: `import-${Date.now()}-${idx}-${g.titleId}`,
+      title: g.title,
+      platform: g.platform,
+      titleId: g.titleId,
+      region,
+      format: g.format,
+      totalBytes: g.totalBytes,
+      largestFileBytes: g.largestFileBytes,
+      usbPath: g.usbPath,
+      splitParts: g.splitParts.sort(),
+      coverAccent: g.platform === 'wiiu' ? '#009AC7' : '#334155',
+      coverSymbol: g.platform === 'wiiu' ? 'cube' : 'disc',
+      year: new Date().getFullYear(),
+      publisher: 'Import USB local',
+      players: '—',
+      isLocalImport: true,
+      notes: 'Détecté depuis votre périphérique local via analyse du navigateur.',
+    };
+  });
 }

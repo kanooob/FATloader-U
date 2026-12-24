@@ -51,6 +51,7 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
   const [selectedLocalFile, setSelectedLocalFile] = useState<File | null>(null);
   const [slicerMsg, setSlicerMsg] = useState<string | null>(null);
   const slicerInputRef = useRef<HTMLInputElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const [checkedPrereqs, setCheckedPrereqs] = useState<Record<string, boolean>>({
     'sd-aroma': true,
@@ -60,10 +61,24 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
   });
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!prefillGame) return;
     setSizeGb((prefillGame.totalBytes / GIB).toFixed(2));
     setTitleId(prefillGame.titleId);
-    setFormat(prefillGame.format === 'iso' ? 'wbfs' : prefillGame.format);
+    setFormat(
+      prefillGame.format === 'iso'
+        ? 'wbfs'
+        : prefillGame.format === 'loadiine'
+        ? 'wua'
+        : prefillGame.format
+    );
     onClearPrefill();
   }, [prefillGame, onClearPrefill]);
 
@@ -113,7 +128,7 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     setSlicerMsg(`Segment « ${chunk.filename} » (${formatBytes(chunk.bytes)}) préparé au téléchargement.`);
   };
 
@@ -121,8 +136,14 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
     if (!calc.recommendedCommand) return;
     try {
       await navigator.clipboard.writeText(calc.recommendedCommand);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopiedCmd(true);
-      window.setTimeout(() => setCopiedCmd(false), 1800);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCmd(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       // ignore if clipboard blocked
     }
@@ -187,6 +208,7 @@ export function DiagnosticsView({ config, prefillGame, onClearPrefill }: Diagnos
                 const file = e.target.files?.[0] ?? null;
                 setSelectedLocalFile(file);
                 setSlicerMsg(null);
+                e.target.value = '';
               }}
             />
           </div>

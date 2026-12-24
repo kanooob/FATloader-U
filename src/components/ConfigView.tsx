@@ -184,9 +184,16 @@ export function ConfigView({ config, onChange, onReset }: ConfigViewProps) {
                 type="text"
                 maxLength={4}
                 value={config.vwiiForwarderId}
-                onChange={(e) => update('vwiiForwarderId', e.target.value.toUpperCase())}
+                onChange={(e) =>
+                  update('vwiiForwarderId', e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4))
+                }
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm uppercase text-slate-900 focus:border-[#007BA1] focus:outline-none focus:ring-2 focus:ring-[#009AC7]/20"
               />
+              {config.vwiiForwarderId.length !== 4 && (
+                <p className="mt-1 text-xs text-amber-700">
+                  4 caractères alphanumériques requis (ex. UNEO).
+                </p>
+              )}
             </div>
           </div>
 

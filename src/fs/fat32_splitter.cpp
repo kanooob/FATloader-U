@@ -2,6 +2,7 @@
 #include "config/loader_config.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
@@ -12,6 +13,29 @@
 namespace fs_std = std::filesystem;
 
 namespace fatloader::fs {
+
+namespace {
+
+constexpr std::uint64_t kSectorAlignBytes = 32ULL * 1024ULL;
+constexpr std::uint64_t kProgressThrottleBytes = 16ULL * 1024ULL * 1024ULL; // 16 Mio
+
+std::string normalizePathForCompare(const std::string& p) {
+    std::string norm = fs_std::path(p).lexically_normal().generic_string();
+    std::transform(norm.begin(), norm.end(), norm.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return norm;
+}
+
+void cleanupFiles(const std::vector<std::string>& paths) {
+    std::error_code ec;
+    for (const auto& p : paths) {
+        fs_std::remove(p, ec);
+        ec.clear();
+    }
+}
+
+} // namespace
 
 std::string makeSplitPartPath(const std::string& outputDir,
                               const std::string& stem,
@@ -39,7 +63,7 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     SplitOutcome result;
     std::error_code ec;
 
-    if (!fs_std::exists(sourcePath, ec) || !fs_std::is_regular_file(sourcePath, ec)) {
+    if (!fs_std::exists(sourcePath, ec) || ec || !fs_std::is_regular_file(sourcePath, ec) || ec) {
         result.message = "Fichier source introuvable : " + sourcePath;
         return result;
     }
@@ -61,8 +85,15 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
     if (splitLimitBytes == 0 || splitLimitBytes > config::kFat32MaxFileBytes) {
         splitLimitBytes = config::kWbfsSplitBytes;
     }
+    if (isWbfsFormat) {
+        splitLimitBytes &= ~(kSectorAlignBytes - 1ULL);
+        if (splitLimitBytes == 0) {
+            splitLimitBytes = config::kWbfsSplitBytes;
+        }
+    }
 
     fs_std::create_directories(outputDir, ec);
+    ec.clear();
     const auto space = fs_std::space(outputDir, ec);
     if (!ec && space.available < totalBytes) {
         result.message = "Espace libre insuffisant sur le peripherique FAT32 cible.";
@@ -80,18 +111,40 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
         return result;
     }
 
-    const std::size_t safeBufSize = std::max<std::size_t>(32 * 1024, bufferBytes);
+    const std::size_t safeBufSize = std::max<std::size_t>(kSectorAlignBytes, bufferBytes);
     std::vector<unsigned char> buffer(safeBufSize);
+    std::vector<std::string> writtenFiles;
+    std::vector<std::string> finalPartPaths;
+    writtenFiles.reserve(totalParts);
+    finalPartPaths.reserve(totalParts);
+
+    const std::string normSource = normalizePathForCompare(sourcePath);
+    std::string deferredPart0Temp;
+    std::string deferredPart0Final;
+
     std::uint64_t totalWritten = 0;
+    std::uint64_t lastReportedBytes = 0;
+    int lastReportedPct = -1;
 
     for (std::size_t partIdx = 0; partIdx < totalParts; ++partIdx) {
-        const std::string partPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
-        FILE* out = std::fopen(partPath.c_str(), "wb");
+        const std::string finalPath = makeSplitPartPath(outputDir, stem, isWbfsFormat, origExt, partIdx);
+        // Evite la troncature destructive si part0 == sourcePath (ex: decoupage sur place)
+        const bool sameAsSource = (normalizePathForCompare(finalPath) == normSource);
+        const std::string writePath = sameAsSource ? (finalPath + ".parttmp") : finalPath;
+
+        if (sameAsSource) {
+            deferredPart0Temp = writePath;
+            deferredPart0Final = finalPath;
+        }
+
+        FILE* out = std::fopen(writePath.c_str(), "wb");
         if (!out) {
             std::fclose(in);
-            result.message = "Echec de creation du segment : " + partPath;
+            cleanupFiles(writtenFiles);
+            result.message = "Echec de creation du segment : " + writePath;
             return result;
         }
+        writtenFiles.push_back(writePath);
 
         const std::uint64_t remainingFile = totalBytes - totalWritten;
         std::uint64_t remainingPart = std::min<std::uint64_t>(splitLimitBytes, remainingFile);
@@ -102,12 +155,16 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
             if (got == 0) {
                 std::fclose(out);
                 std::fclose(in);
-                result.message = "Erreur de lecture USB pendant le decoupage.";
+                cleanupFiles(writtenFiles);
+                result.message = std::ferror(in)
+                    ? "Erreur de lecture USB pendant le decoupage."
+                    : "Fin de fichier inattendue pendant le decoupage.";
                 return result;
             }
             if (std::fwrite(buffer.data(), 1, got, out) != got) {
                 std::fclose(out);
                 std::fclose(in);
+                cleanupFiles(writtenFiles);
                 result.message = "Erreur d'ecriture FAT32 (verifiez le cable Y USB).";
                 return result;
             }
@@ -116,29 +173,60 @@ SplitOutcome splitFileIfNeeded(const std::string& sourcePath,
             totalWritten += got;
 
             if (onProgress) {
-                SplitProgress p;
-                p.bytesWritten = totalWritten;
-                p.totalBytes = totalBytes;
-                p.currentPart = partIdx + 1;
-                p.totalParts = totalParts;
-                p.activeFilename = fs_std::path(partPath).filename().string();
-                if (!onProgress(p)) {
-                    std::fclose(out);
-                    std::fclose(in);
-                    fs_std::remove(partPath, ec);
-                    result.message = "Decoupage annule par l'utilisateur.";
-                    return result;
+                const int pct = static_cast<int>((totalWritten * 100ULL) / totalBytes);
+                const bool shouldReport = (totalWritten == totalBytes) ||
+                                          (pct != lastReportedPct) ||
+                                          (totalWritten - lastReportedBytes >= kProgressThrottleBytes);
+                if (shouldReport) {
+                    lastReportedBytes = totalWritten;
+                    lastReportedPct = pct;
+                    SplitProgress p;
+                    p.bytesWritten = totalWritten;
+                    p.totalBytes = totalBytes;
+                    p.currentPart = partIdx + 1;
+                    p.totalParts = totalParts;
+                    p.activeFilename = fs_std::path(finalPath).filename().string();
+                    if (!onProgress(p)) {
+                        std::fclose(out);
+                        std::fclose(in);
+                        cleanupFiles(writtenFiles);
+                        result.message = "Decoupage annule par l'utilisateur.";
+                        return result;
+                    }
                 }
             }
         }
 
-        std::fclose(out);
-        result.createdParts.push_back(partPath);
+        if (std::fflush(out) != 0 || std::fclose(out) != 0) {
+            std::fclose(in);
+            cleanupFiles(writtenFiles);
+            result.message = "Erreur de finalisation FAT32 sur : " + writePath;
+            return result;
+        }
+        finalPartPaths.push_back(finalPath);
     }
 
     std::fclose(in);
+
+    // Remplace le fichier source uniquement apres succes complet de tous les segments
+    if (!deferredPart0Temp.empty()) {
+        std::error_code rmEc;
+        fs_std::remove(deferredPart0Final, rmEc);
+        if (rmEc) {
+            result.message = "Segments ecrits, mais impossible de remplacer la source : " + deferredPart0Temp;
+            return result;
+        }
+        std::error_code renEc;
+        fs_std::rename(deferredPart0Temp, deferredPart0Final, renEc);
+        if (renEc) {
+            result.message = "Segments ecrits, mais echec de renommage de " + deferredPart0Temp;
+            return result;
+        }
+    }
+
     result.ok = true;
     result.wasSplit = true;
+    result.createdParts = std::move(finalPartPaths);
     result.message = "Decoupage FAT32 termine (" + std::to_string(totalParts) + " segments).";
     return result;
 }

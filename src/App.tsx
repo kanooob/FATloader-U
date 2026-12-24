@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code2,
   Download,
@@ -51,6 +51,20 @@ function loadFromStorage<T>(key: string, fallback: T): T {
   }
 }
 
+function mergeSimVerCriteria(stored: SimVerCriterion[]): SimVerCriterion[] {
+  const byId = new Map<string, boolean>();
+  for (const item of stored) {
+    if (item && typeof item.id === 'string') {
+      byId.set(item.id, Boolean(item.passed));
+    }
+  }
+  return DEFAULT_SIMVER_CRITERIA.map((criterion) => ({
+    ...criterion,
+    // Keep auto-evaluated engineering checks fresh while preserving user hardware gate toggles
+    passed: criterion.autoEvaluated ? criterion.passed : (byId.get(criterion.id) ?? criterion.passed),
+  }));
+}
+
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavSection>('launcher');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -61,8 +75,9 @@ export default function App() {
     ...loadFromStorage<Partial<LoaderConfig>>(STORAGE_CONFIG_KEY, DEFAULT_CONFIG),
   }));
   const [simverCriteria, setSimverCriteria] = useState<SimVerCriterion[]>(() =>
-    loadFromStorage(STORAGE_SIMVER_KEY, DEFAULT_SIMVER_CRITERIA)
+    mergeSimVerCriteria(loadFromStorage<SimVerCriterion[]>(STORAGE_SIMVER_KEY, DEFAULT_SIMVER_CRITERIA))
   );
+  const toastTimerRef = useRef<number | null>(null);
 
   const [selectedGameId, setSelectedGameId] = useState<string | null>(null);
   const [launchingGame, setLaunchingGame] = useState<GameEntry | null>(null);
@@ -105,10 +120,22 @@ export default function App() {
     [config, simverEvaluation]
   );
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   const showToast = (message: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(message);
-    window.setTimeout(() => {
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((current) => (current === message ? null : current));
+      toastTimerRef.current = null;
     }, 3000);
   };
 
@@ -139,15 +166,26 @@ export default function App() {
     }
   };
 
-  const handleImportGames = (imported: GameEntry[]) => {
-    setGames((prev) => {
-      const existingIds = new Set(prev.map((g) => `${g.platform}-${g.titleId}`));
-      const uniqueNew = imported.filter((g) => !existingIds.has(`${g.platform}-${g.titleId}`));
-      return [...uniqueNew, ...prev];
-    });
-    if (imported[0]) {
-      setSelectedGameId(imported[0].id);
+  const handleImportGames = (imported: GameEntry[]): number => {
+    const existingByKey = new Map(games.map((g) => [`${g.platform}-${g.titleId}`, g.id]));
+    const uniqueNew: GameEntry[] = [];
+    for (const g of imported) {
+      const key = `${g.platform}-${g.titleId}`;
+      if (!existingByKey.has(key)) {
+        existingByKey.set(key, g.id);
+        uniqueNew.push(g);
+      }
     }
+    if (uniqueNew.length > 0) {
+      setGames((prev) => [...uniqueNew, ...prev]);
+      setSelectedGameId(uniqueNew[0].id);
+      showToast(`${uniqueNew.length} nouveau(x) jeu(x) ajouté(s) depuis votre dossier USB.`);
+    } else if (imported[0]) {
+      const matchId = existingByKey.get(`${imported[0].platform}-${imported[0].titleId}`);
+      if (matchId) setSelectedGameId(matchId);
+      showToast('Ces titres figurent déjà dans votre bibliothèque FAT32.');
+    }
+    return uniqueNew.length;
   };
 
   const handleOpenDiagnostics = (game: GameEntry) => {
@@ -157,6 +195,10 @@ export default function App() {
 
   const handleAutoSplitGame = (game: GameEntry): GameEntry => {
     const updated = applyAutoSplitToGame(game, config.splitSizeMode, config.clusterSizeKb);
+    if (updated === game) {
+      showToast(`« ${game.title} » ne nécessite aucun découpage FAT32.`);
+      return game;
+    }
     setGames((prev) => prev.map((g) => (g.id === game.id ? updated : g)));
     if (launchingGame?.id === game.id) {
       setLaunchingGame(updated);
