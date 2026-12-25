@@ -1,13 +1,13 @@
 # Changelog — FATLoader U
 
-## [0.11.6] — 2026-12-25 (Bêta pré-console)
+## [0.11.7] — 2026-12-25 (Bêta pré-console)
 
 > Versioning calculé automatiquement par auto-évaluation SimVer (`MAJOR.MINOR.PATCH`).
 
 ### Justification
-Auto-évaluation maintenue en 0.11.6 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées (6 correctif(s) validés), mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.
+Auto-évaluation maintenue en 0.11.7 (Bêta pré-console) : 11/11 fonctionnalités logicielles sont implémentées (7 correctif(s) validés), mais 2 prérequis matériel(s) restent à valider sur une vraie console Wii U avant de publier la version 1.0.0.
 
-### Critères validés (17/19)
+### Critères validés (18/20)
 - [x] Paquet Aroma .wuhb sur carte SD (FAT32 MBR)
 - [x] Séparation SD (fs:/vol/external01) et USB FAT32 (libmocha)
 - [x] Analyseur Wii U (code/content/meta & .wua)
@@ -25,12 +25,13 @@ Auto-évaluation maintenue en 0.11.6 (Bêta pré-console) : 11/11 fonctionnalit�
 - [x] Revue senior Wii U (Aroma/WUT, mémoire, FS & build)
 - [x] Écran « Chargement… » avant Mocha/scan & checkUsbFat32Mount()
 - [x] Sortie SELECT (-), correctif blocage sortie Aroma & scan devoptab
+- [x] Fallback lecture carte SD & raccourci [L] vers vWii (UNEO)
 
 ### En attente avant 1.0.0
 - [ ] Compilation réelle devkitPPC / .wuhb vérifiée *(en attente de validation terrain)*
 - [ ] Test sur console Wii U physique (SD Aroma + USB FAT32) *(en attente de validation terrain)*
 
-### Correctifs 0.11.6
-- Ajout du bouton **SELECT (`-` / `VPAD_BUTTON_MINUS`)** pour quitter proprement vers le menu Wii U via `SYSLaunchMenu()` (également actif pour annuler un découpage en cours).
-- Correction du blocage à la sortie sous Aroma : suppression de `clearAllBuffers()` / `OSScreenFlipBuffersEx()` après `while (WHBProcIsRunning())`, arrêt des flips écran pendant `exitTransitionPending`, et libération de Mocha avant `SYSLaunchMenu()` / transition vWii.
-- Diagnostic USB FAT32 amélioré : détection multi-points via `opendir()` (`usb_fat32:/`, `usb01:/`, `storage_usb01:/`, `usb:/`, `usb0:/`, `usb1:/`, `fat0:/`) et explication explicite dans l’UI vide (la vWii lit le disque grâce au cIOS, mais Aroma ne fournit pas de driver USB FAT32 intégré).
+### Correctifs 0.11.7
+- Fallback automatique sur la carte SD (`fs:/vol/external01` / `sd:/`) lorsque aucun point de montage USB FAT32 n’existe sous Aroma.
+- Ajout du raccourci **[L]** sur le GamePad pour lancer directement **vWii / USB Loader GX (`UNEO`)** sans dépendre du montage USB côté Wii U.
+- Message à l’écran clarifié : **changer de port USB ne résout pas l’absence de pilote USB FAT32** intégré sous Aroma (contrairement au cIOS en mode vWii).

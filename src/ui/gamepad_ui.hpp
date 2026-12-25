@@ -17,6 +17,9 @@ struct UiState {
     PlatformFilter filter = PlatformFilter::All;
     std::size_t selectedIndex = 0;
     std::string statusMessage;
+    bool usbFat32Mounted = false;
+    bool sdFallbackChecked = false;
+    std::string activeSourceLabel;
 };
 
 /** Retourne les indices dans state.games correspondant au filtre actif. */

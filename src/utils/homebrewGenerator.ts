@@ -1365,6 +1365,9 @@ struct UiState {
     PlatformFilter filter = PlatformFilter::All;
     std::size_t selectedIndex = 0;
     std::string statusMessage;
+    bool usbFat32Mounted = false;
+    bool sdFallbackChecked = false;
+    std::string activeSourceLabel;
 };
 
 /** Retourne les indices dans state.games correspondant au filtre actif. */
@@ -1544,24 +1547,37 @@ void renderFrame(const UiState& state, const std::vector<std::size_t>& filtered)
         ? 0
         : std::min(state.selectedIndex, filtered.size() - 1);
 
+    const std::string sourceLabel = state.activeSourceLabel.empty() ? "AUCUN-USB" : state.activeSourceLabel;
     std::string header = "FATLoader U v" + std::string(config::kSimVer) +
                          " | " + std::string(config::kEnvironment) +
-                         " -> USB | " + formatFilter(state.filter);
+                         " | " + sourceLabel + " | " + formatFilter(state.filter);
     if (!filtered.empty()) {
         header += " (" + std::to_string(safeSelected + 1) + "/" + std::to_string(filtered.size()) + ")";
     }
     drawBoth(0, header.c_str());
 
-    const char* controls = "[A] Lancer [R] Split [X] Filtre [Y] Rescan [-/SEL] Quitter";
+    const char* controls = "[A] Lancer [L] vWii [R] Split [X] Filtre [Y] Rescan [-] Quitter";
     drawBoth(1, controls);
 
     if (filtered.empty()) {
-        drawBoth(4, "Aucun jeu trouve sur USB FAT32.");
-        drawBoth(5, "vWii fonctionne grace au cIOS (USB Loader GX).");
-        drawBoth(6, "Sous ${escapeCppString(config.environment)}, aucun driver USB FAT32 n'est integre.");
-        drawBoth(7, "Points testes: usb_fat32:/, usb01:/, usb:/, fat0:/");
-        drawBoth(8, "Disque auto-alimente: port USB arriere 0 ou cable Y.");
-        drawBoth(9, "Appuyez sur [-/SELECT] ou [HOME] pour quitter.");
+        if (state.usbFat32Mounted) {
+            drawBoth(4, "USB FAT32 detecte, mais 0 jeu pour ce filtre.");
+            drawBoth(5, "Dossiers scannes: /wbfs, /games, /wiiu/games, /wiiu/roms.");
+            drawBoth(6, "Appuyez sur [X] pour changer le filtre ou [Y] rescanner.");
+            drawBoth(8, "[L] Lancer vWii (UNEO / USB Loader GX) directement.");
+            drawBoth(9, "[-] / SELECT ou [HOME] pour quitter proprement.");
+        } else {
+            drawBoth(4, "Aucun pilote USB FAT32 integre sous ${escapeCppString(config.environment)}.");
+            drawBoth(5, "Changer de port USB ne resoudra pas ce manque.");
+            drawBoth(6, "vWii lit ce disque grace au cIOS (USB Loader GX).");
+            if (state.sdFallbackChecked) {
+                drawBoth(7, "Carte SD scannee (/wbfs, /games, /wiiu/*): 0 jeu.");
+            } else {
+                drawBoth(7, "Carte SD non lisible (sd:/ ou fs:/vol/external01).");
+            }
+            drawBoth(8, "[L] Lancer vWii (UNEO / USB Loader GX) directement.");
+            drawBoth(9, "[-] / SELECT ou [HOME] pour quitter proprement.");
+        }
     } else {
         std::size_t startIdx = 0;
         if (safeSelected >= kMaxVisibleRows) {
@@ -1737,7 +1753,21 @@ UsbMountStatus checkUsbFat32Mount(MochaSession& mocha) {
         }
     }
 
-    return {false, "", "Aucun USB FAT32 monte (vWii OK via cIOS; driver requis Aroma)."};
+    return {false, "", "Aucun pilote USB FAT32 integre (mode Wii U/${escapeCppString(config.environment)})."};
+}
+
+std::string findReadableSdMount() {
+    const std::array<std::string_view, 2> sdCandidates = {
+        fatloader::config::kSdMountPoint,
+        "sd:/",
+    };
+    for (std::string_view candidate : sdCandidates) {
+        const std::string candidateStr(candidate);
+        if (isMountPointReadable(candidateStr)) {
+            return candidateStr;
+        }
+    }
+    return {};
 }
 
 bool triggerAutoSplit(fatloader::fs::GameEntry& game,
@@ -1866,6 +1896,58 @@ int main() {
         SYSLaunchMenu();
     };
 
+    auto performStorageScan = [&]() {
+        usbStatus = checkUsbFat32Mount(mocha);
+        state.usbFat32Mounted = usbStatus.ready;
+        state.sdFallbackChecked = false;
+        state.selectedIndex = 0;
+
+        if (usbStatus.ready) {
+            state.activeSourceLabel = "USB";
+            state.statusMessage = "Analyse de " + usbStatus.mountPath + " en cours...";
+            fatloader::ui::renderFrame(state, filtered);
+            fatloader::fs::Fat32Scanner scanner(usbStatus.mountPath);
+            state.games = scanner.scanAll();
+            filtered = fatloader::ui::getFilteredIndices(state);
+            state.statusMessage = usbStatus.mountPath + " pret (" + std::to_string(state.games.size()) + " titres).";
+            return;
+        }
+
+        const std::string sdRoot = findReadableSdMount();
+        if (!sdRoot.empty()) {
+            state.sdFallbackChecked = true;
+            state.activeSourceLabel = "SD";
+            state.statusMessage = "Pas de pilote USB FAT32. Analyse SD...";
+            fatloader::ui::renderFrame(state, filtered);
+            fatloader::fs::Fat32Scanner sdScanner(sdRoot);
+            state.games = sdScanner.scanAll();
+            filtered = fatloader::ui::getFilteredIndices(state);
+            if (!state.games.empty()) {
+                state.statusMessage = "SD active (" + std::to_string(state.games.size()) + " titres) - USB sans pilote.";
+            } else {
+                state.statusMessage = "Pas de pilote USB FAT32 (SD OK: 0 jeu). [L] vWii.";
+            }
+            return;
+        }
+
+        state.activeSourceLabel = "NO-USB";
+        state.games.clear();
+        filtered.clear();
+        state.statusMessage = "Pas de pilote USB FAT32. [L] vWii ou [-] Quitter.";
+    };
+
+    auto launchVwiiNow = [&]() {
+        const auto res = fatloader::launcher::launchVwiiForwarder(
+            std::string(fatloader::config::kVwiiForwarderId)
+        );
+        state.statusMessage = res.message;
+        if (res.exitRequested) {
+            exitTransitionPending = true;
+            fatloader::ui::renderFrame(state, filtered);
+            mocha.deinit(); // Libere Mocha avant la transition vWii
+        }
+    };
+
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
 
@@ -1878,18 +1960,7 @@ int main() {
 
         if (initialScanPending) {
             initialScanPending = false;
-            usbStatus = checkUsbFat32Mount(mocha);
-            if (usbStatus.ready) {
-                state.statusMessage = "Analyse de " + usbStatus.mountPath + " en cours...";
-                fatloader::ui::renderFrame(state, filtered);
-                fatloader::fs::Fat32Scanner scanner(usbStatus.mountPath);
-                state.games = scanner.scanAll();
-                state.selectedIndex = 0;
-                filtered = fatloader::ui::getFilteredIndices(state);
-                state.statusMessage = usbStatus.mountPath + " pret (" + std::to_string(state.games.size()) + " titres).";
-            } else {
-                state.statusMessage = usbStatus.message;
-            }
+            performStorageScan();
             fatloader::ui::renderFrame(state, filtered);
             OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
             continue;
@@ -1905,6 +1976,12 @@ int main() {
                 requestExitToMenu();
                 OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
                 continue;
+            } else if (vpadStatus.trigger & VPAD_BUTTON_L) {
+                launchVwiiNow();
+                if (exitTransitionPending) {
+                    OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+                    continue;
+                }
             } else if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
                 state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
             } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
@@ -1919,20 +1996,9 @@ int main() {
                 state.selectedIndex = 0;
                 filtered = fatloader::ui::getFilteredIndices(state);
             } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
-                state.statusMessage = "Chargement... Verification libmocha et USB FAT32...";
+                state.statusMessage = "Chargement... Verification USB FAT32 et SD...";
                 fatloader::ui::renderFrame(state, filtered);
-                usbStatus = checkUsbFat32Mount(mocha);
-                if (usbStatus.ready) {
-                    fatloader::fs::Fat32Scanner scanner(usbStatus.mountPath);
-                    state.games = scanner.scanAll();
-                } else {
-                    state.games.clear();
-                }
-                state.selectedIndex = 0;
-                filtered = fatloader::ui::getFilteredIndices(state);
-                state.statusMessage = usbStatus.ready
-                    ? "Analyse " + usbStatus.mountPath + " (" + std::to_string(state.games.size()) + " titres)."
-                    : usbStatus.message;
+                performStorageScan();
             } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
                 bool exitViaSelect = false;
                 triggerAutoSplit(state.games[filtered[state.selectedIndex]], state, filtered, exitViaSelect);

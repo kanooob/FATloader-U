@@ -166,24 +166,37 @@ void renderFrame(const UiState& state, const std::vector<std::size_t>& filtered)
         ? 0
         : std::min(state.selectedIndex, filtered.size() - 1);
 
+    const std::string sourceLabel = state.activeSourceLabel.empty() ? "AUCUN-USB" : state.activeSourceLabel;
     std::string header = "FATLoader U v" + std::string(config::kSimVer) +
                          " | " + std::string(config::kEnvironment) +
-                         " -> USB | " + formatFilter(state.filter);
+                         " | " + sourceLabel + " | " + formatFilter(state.filter);
     if (!filtered.empty()) {
         header += " (" + std::to_string(safeSelected + 1) + "/" + std::to_string(filtered.size()) + ")";
     }
     drawBoth(0, header.c_str());
 
-    const char* controls = "[A] Lancer [R] Split [X] Filtre [Y] Rescan [-/SEL] Quitter";
+    const char* controls = "[A] Lancer [L] vWii [R] Split [X] Filtre [Y] Rescan [-] Quitter";
     drawBoth(1, controls);
 
     if (filtered.empty()) {
-        drawBoth(4, "Aucun jeu trouve sur USB FAT32.");
-        drawBoth(5, "vWii fonctionne grace au cIOS (USB Loader GX).");
-        drawBoth(6, "Sous Aroma, aucun driver USB FAT32 n'est integre.");
-        drawBoth(7, "Points testes: usb_fat32:/, usb01:/, usb:/, fat0:/");
-        drawBoth(8, "Disque auto-alimente: port USB arriere 0 ou cable Y.");
-        drawBoth(9, "Appuyez sur [-/SELECT] ou [HOME] pour quitter.");
+        if (state.usbFat32Mounted) {
+            drawBoth(4, "USB FAT32 detecte, mais 0 jeu pour ce filtre.");
+            drawBoth(5, "Dossiers scannes: /wbfs, /games, /wiiu/games, /wiiu/roms.");
+            drawBoth(6, "Appuyez sur [X] pour changer le filtre ou [Y] rescanner.");
+            drawBoth(8, "[L] Lancer vWii (UNEO / USB Loader GX) directement.");
+            drawBoth(9, "[-] / SELECT ou [HOME] pour quitter proprement.");
+        } else {
+            drawBoth(4, "Aucun pilote USB FAT32 integre sous Aroma.");
+            drawBoth(5, "Changer de port USB ne resoudra pas ce manque.");
+            drawBoth(6, "vWii lit ce disque grace au cIOS (USB Loader GX).");
+            if (state.sdFallbackChecked) {
+                drawBoth(7, "Carte SD scannee (/wbfs, /games, /wiiu/*): 0 jeu.");
+            } else {
+                drawBoth(7, "Carte SD non lisible (sd:/ ou fs:/vol/external01).");
+            }
+            drawBoth(8, "[L] Lancer vWii (UNEO / USB Loader GX) directement.");
+            drawBoth(9, "[-] / SELECT ou [HOME] pour quitter proprement.");
+        }
     } else {
         std::size_t startIdx = 0;
         if (safeSelected >= kMaxVisibleRows) {

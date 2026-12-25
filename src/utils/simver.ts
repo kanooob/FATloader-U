@@ -170,6 +170,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'sd-fallback-vwii-shortcut',
+    category: 'packaging',
+    label: 'Fallback lecture carte SD & raccourci [L] vers vWii (UNEO)',
+    detail: 'Analyse automatique de fs:/vol/external01 et sd:/ quand aucun pilote USB FAT32 n’est monté sous Aroma, raccourci [L] pour lancer USB Loader GX directement, et message explicite indiquant que changer de port USB ne remplace pas un pilote.',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',
