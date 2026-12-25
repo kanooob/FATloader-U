@@ -152,6 +152,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'boot-loading-frame-usb-check',
+    category: 'packaging',
+    label: 'Écran « Chargement… » avant Mocha/scan & checkUsbFat32Mount()',
+    detail: 'Premier rendu flippé avant MochaSession/scanAll (plus d’écran noir au blocage) et renommage de mountExternalUsbFat32() en checkUsbFat32Mount() avec mention explicite qu’un driver FAT32 externe est requis.',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',
@@ -182,7 +191,7 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
  */
 export function evaluateSimVer(
   criteria: SimVerCriterion[],
-  dateStr = '2026-12-24'
+  dateStr = '2026-12-25'
 ): SimVerEvaluation {
   const totalCount = criteria.length;
   const passedCount = criteria.filter((c) => c.passed).length;

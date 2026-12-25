@@ -1,4 +1,4 @@
-# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v0.11.4)
+# Makefile alternatif pour devkitPPC + WUT + libmocha (SimVer v0.11.5)
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Definissez DEVKITPRO dans votre environnement (ex: export DEVKITPRO=/opt/devkitpro)")
 endif

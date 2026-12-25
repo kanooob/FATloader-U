@@ -179,7 +179,8 @@ void renderFrame(const UiState& state, const std::vector<std::size_t>& filtered)
 
     if (filtered.empty()) {
         drawBoth(4, "Aucun jeu affiche pour ce filtre sur l'USB FAT32.");
-        drawBoth(5, "App SD (FAT32 MBR). Verifiez le driver/cable Y USB.");
+        drawBoth(5, "Aucun montage interne: driver FAT32 externe requis.");
+        drawBoth(6, "App SD (FAT32 MBR). Verifiez usb_fat32:/ et cable Y.");
     } else {
         std::size_t startIdx = 0;
         if (safeSelected >= kMaxVisibleRows) {

@@ -69,10 +69,11 @@ std::size_t alignUp256(std::size_t value) {
     return (value + 0xFF) & ~static_cast<std::size_t>(0xFF);
 }
 
-UsbMountStatus mountExternalUsbFat32(MochaSession& mocha) {
+UsbMountStatus checkUsbFat32Mount(MochaSession& mocha) {
     // Sous Aroma, fatloader_u.wuhb tourne depuis la carte SD (fs:/vol/external01).
-    // libmocha ouvre le canal CFW etendu ; le montage d'un volume USB FAT32 (usb_fat32:/)
-    // necessite un driver/plugin devoptab FAT32 actif cote Aroma/newlib.
+    // Cette fonction NE MONTE PAS le volume USB FAT32 : elle initialise libmocha
+    // puis verifie uniquement si usb_fat32:/ est deja expose par un driver/plugin
+    // devoptab FAT32 externe (ex: fatfs) actif cote Aroma/newlib.
     const MochaUtilsStatus st = mocha.init();
     if (st != MOCHA_RESULT_SUCCESS && st != MOCHA_RESULT_ALREADY_EXISTS) {
         const char* errText = Mocha_GetStatusStr(st);
@@ -82,13 +83,13 @@ UsbMountStatus mountExternalUsbFat32(MochaSession& mocha) {
     const std::string usbRoot(fatloader::config::kUsbMountPoint);
     std::error_code ec;
     if (!std::filesystem::exists(usbRoot, ec) || ec) {
-        return {false, "Montage introuvable : " + usbRoot + " (driver FAT32 requis)."};
+        return {false, "Aucun montage " + usbRoot + " (driver FAT32 externe requis)."};
     }
     ec.clear();
     if (!std::filesystem::is_directory(usbRoot, ec) || ec) {
-        return {false, "Point de montage USB non lisible : " + usbRoot};
+        return {false, usbRoot + " non lisible (driver FAT32 externe requis)."};
     }
-    return {true, "USB FAT32 accessible depuis l'app SD Aroma."};
+    return {true, usbRoot + " detecte (monte par driver FAT32 externe)."};
 }
 
 bool triggerAutoSplit(fatloader::fs::GameEntry& game,
@@ -185,23 +186,40 @@ int main() {
     fatloader::ui::setScreenBuffers(tvBuf, tvSize, drcBuf, drcSize);
     fatloader::ui::clearAllBuffers();
 
-    MochaSession mocha;
-    UsbMountStatus usbStatus = mountExternalUsbFat32(mocha);
-
-    fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
     fatloader::ui::UiState state;
-    if (usbStatus.ready) {
-        state.games = scanner.scanAll();
-    }
-    state.statusMessage = usbStatus.message;
+    std::vector<std::size_t> filtered;
+    // Premier ecran affiche et flippe avant MochaSession / checkUsbFat32Mount / scanAll
+    state.statusMessage = "Chargement... Verification libmocha et usb_fat32:/...";
+    fatloader::ui::renderFrame(state, filtered);
 
-    std::vector<std::size_t> filtered = fatloader::ui::getFilteredIndices(state);
+    MochaSession mocha;
+    fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
+    UsbMountStatus usbStatus{};
+    bool initialScanPending = true;
     bool exitTransitionPending = false;
 
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
 
     while (WHBProcIsRunning()) {
+        if (initialScanPending) {
+            initialScanPending = false;
+            usbStatus = checkUsbFat32Mount(mocha);
+            if (usbStatus.ready) {
+                state.statusMessage = "Analyse USB en cours (driver externe)...";
+                fatloader::ui::renderFrame(state, filtered);
+                state.games = scanner.scanAll();
+                state.selectedIndex = 0;
+                filtered = fatloader::ui::getFilteredIndices(state);
+                state.statusMessage = "usb_fat32:/ pret (" + std::to_string(state.games.size()) + " titres, driver externe).";
+            } else {
+                state.statusMessage = usbStatus.message;
+            }
+            fatloader::ui::renderFrame(state, filtered);
+            OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+            continue;
+        }
+
         if (!filtered.empty() && state.selectedIndex >= filtered.size()) {
             state.selectedIndex = filtered.size() - 1;
         }
@@ -223,12 +241,14 @@ int main() {
                     state.selectedIndex = 0;
                     filtered = fatloader::ui::getFilteredIndices(state);
                 } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
-                    usbStatus = mountExternalUsbFat32(mocha);
+                    state.statusMessage = "Chargement... Verification libmocha et usb_fat32:/...";
+                    fatloader::ui::renderFrame(state, filtered);
+                    usbStatus = checkUsbFat32Mount(mocha);
                     state.games = usbStatus.ready ? scanner.scanAll() : std::vector<fatloader::fs::GameEntry>{};
                     state.selectedIndex = 0;
                     filtered = fatloader::ui::getFilteredIndices(state);
                     state.statusMessage = usbStatus.ready
-                        ? "Analyse USB terminee (" + std::to_string(state.games.size()) + " titres)."
+                        ? "Analyse terminee (" + std::to_string(state.games.size()) + " titres, driver externe)."
                         : usbStatus.message;
                 } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
                     triggerAutoSplit(state.games[filtered[state.selectedIndex]], state, filtered);

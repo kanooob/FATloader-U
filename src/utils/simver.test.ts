@@ -6,11 +6,11 @@ import { buildZipBytes, crc32 } from './zipBuilder';
 test('evaluateSimVer keeps MAJOR at 0 until hardware gates pass', () => {
   const res = evaluateSimVer(DEFAULT_SIMVER_CRITERIA);
   assert.equal(res.major, 0);
-  assert.equal(res.version, '0.11.4');
+  assert.equal(res.version, '0.11.5');
   assert.equal(res.stage, 'beta');
   assert.equal(res.majorBlockers.length, 2);
   assert.match(res.version, /^0\.\d+\.\d+$/);
-  assert.match(res.changelogMarkdown, /## \[0\.11\.4\]/);
+  assert.match(res.changelogMarkdown, /## \[0\.11\.5\]/);
 });
 
 test('evaluateSimVer promotes to 1.0.0 stable once all criteria pass', () => {
@@ -26,7 +26,7 @@ test('evaluateSimVer promotes to 1.0.0 stable once all criteria pass', () => {
 test('buildZipBytes writes valid PKZIP headers, normalized paths, and CRC-32 checksum', () => {
   assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
   const zip = buildZipBytes([
-    { path: 'VERSION', content: '0.11.4\n' },
+    { path: 'VERSION', content: '0.11.5\n' },
     { path: 'src\\main.cpp', content: 'int main() { return 0; }\n' },
   ]);
   const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
