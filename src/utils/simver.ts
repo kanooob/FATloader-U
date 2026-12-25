@@ -161,6 +161,15 @@ export const DEFAULT_SIMVER_CRITERIA: SimVerCriterion[] = [
     autoEvaluated: true,
   },
   {
+    id: 'select-exit-aroma-usb-diag',
+    category: 'packaging',
+    label: 'Sortie SELECT (-), correctif blocage sortie Aroma & scan devoptab',
+    detail: 'Ajout de VPAD_BUTTON_MINUS via SYSLaunchMenu(), suppression de clearAllBuffers()/OSScreenFlipBuffersEx après WHBProcIsRunning() et vérification multi-points opendir() (usb_fat32:/, usb01:/, usb:/, fat0:/).',
+    weight: 'patch',
+    passed: true,
+    autoEvaluated: true,
+  },
+  {
     id: 'docker-compile-verified',
     category: 'hardware',
     label: 'Compilation réelle devkitPPC / .wuhb vérifiée',

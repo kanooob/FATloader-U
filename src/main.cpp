@@ -7,10 +7,13 @@
 #include <coreinit/screen.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
+#include <dirent.h>
 #include <mocha/mocha.h>
+#include <sysapp/launch.h>
 #include <vpad/input.h>
 #include <whb/proc.h>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -62,6 +65,7 @@ private:
 
 struct UsbMountStatus {
     bool ready = false;
+    std::string mountPath;
     std::string message;
 };
 
@@ -69,32 +73,65 @@ std::size_t alignUp256(std::size_t value) {
     return (value + 0xFF) & ~static_cast<std::size_t>(0xFF);
 }
 
+bool isMountPointReadable(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+    // opendir() est plus fiable que stat()/exists() sur certains devoptab Wii U
+    if (DIR* dir = ::opendir(path.c_str())) {
+        ::closedir(dir);
+        return true;
+    }
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec) && !ec;
+}
+
 UsbMountStatus checkUsbFat32Mount(MochaSession& mocha) {
     // Sous Aroma, fatloader_u.wuhb tourne depuis la carte SD (fs:/vol/external01).
-    // Cette fonction NE MONTE PAS le volume USB FAT32 : elle initialise libmocha
-    // puis verifie uniquement si usb_fat32:/ est deja expose par un driver/plugin
-    // devoptab FAT32 externe (ex: fatfs) actif cote Aroma/newlib.
+    // libmocha ne monte pas automatiquement un disque USB FAT32 (contrairement au cIOS
+    // de la vWii dans USB Loader GX). On verifie la config puis les points devoptab usuels.
     const MochaUtilsStatus st = mocha.init();
     if (st != MOCHA_RESULT_SUCCESS && st != MOCHA_RESULT_ALREADY_EXISTS) {
         const char* errText = Mocha_GetStatusStr(st);
-        return {false, std::string("Erreur libmocha : ") + (errText ? errText : "inconnue")};
+        return {false, "", std::string("Erreur libmocha : ") + (errText ? errText : "inconnue")};
     }
 
-    const std::string usbRoot(fatloader::config::kUsbMountPoint);
-    std::error_code ec;
-    if (!std::filesystem::exists(usbRoot, ec) || ec) {
-        return {false, "Aucun montage " + usbRoot + " (driver FAT32 externe requis)."};
+    const std::string configured(fatloader::config::kUsbMountPoint);
+    const std::array<std::string_view, 7> fallbackMounts = {
+        "usb_fat32:/",
+        "usb01:/",
+        "storage_usb01:/",
+        "usb:/",
+        "usb0:/",
+        "usb1:/",
+        "fat0:/",
+    };
+
+    std::vector<std::string> candidates;
+    candidates.reserve(fallbackMounts.size() + 1);
+    if (!configured.empty()) {
+        candidates.push_back(configured);
     }
-    ec.clear();
-    if (!std::filesystem::is_directory(usbRoot, ec) || ec) {
-        return {false, usbRoot + " non lisible (driver FAT32 externe requis)."};
+    for (std::string_view candidate : fallbackMounts) {
+        const std::string candidateStr(candidate);
+        if (std::find(candidates.begin(), candidates.end(), candidateStr) == candidates.end()) {
+            candidates.push_back(candidateStr);
+        }
     }
-    return {true, usbRoot + " detecte (monte par driver FAT32 externe)."};
+
+    for (const std::string& candidate : candidates) {
+        if (isMountPointReadable(candidate)) {
+            return {true, candidate, candidate + " detecte (driver FAT32 externe)."};
+        }
+    }
+
+    return {false, "", "Aucun USB FAT32 monte (vWii OK via cIOS; driver requis Aroma)."};
 }
 
 bool triggerAutoSplit(fatloader::fs::GameEntry& game,
                       fatloader::ui::UiState& state,
-                      const std::vector<std::size_t>& filtered) {
+                      const std::vector<std::size_t>& filtered,
+                      bool& exitViaSelectRequested) {
     if (game.format == fatloader::fs::GameFormat::LoadiineFolder) {
         state.statusMessage = "Dossier Loadiine incompatible avec le decoupage brut.";
         return false;
@@ -126,7 +163,16 @@ bool triggerAutoSplit(fatloader::fs::GameEntry& game,
             VPADStatus st{};
             VPADReadError err{};
             VPADRead(VPAD_CHAN_0, &st, 1, &err);
-            return !(err == VPAD_READ_SUCCESS && (st.trigger & VPAD_BUTTON_B));
+            if (err == VPAD_READ_SUCCESS) {
+                if (st.trigger & VPAD_BUTTON_MINUS) {
+                    exitViaSelectRequested = true;
+                    return false;
+                }
+                if (st.trigger & VPAD_BUTTON_B) {
+                    return false;
+                }
+            }
+            return true;
         }
     );
 
@@ -193,25 +239,42 @@ int main() {
     fatloader::ui::renderFrame(state, filtered);
 
     MochaSession mocha;
-    fatloader::fs::Fat32Scanner scanner(std::string(fatloader::config::kUsbMountPoint));
     UsbMountStatus usbStatus{};
     bool initialScanPending = true;
     bool exitTransitionPending = false;
+
+    auto requestExitToMenu = [&]() {
+        if (exitTransitionPending) {
+            return;
+        }
+        exitTransitionPending = true;
+        state.statusMessage = "Fermeture... Retour au menu Wii U.";
+        fatloader::ui::renderFrame(state, filtered);
+        mocha.deinit();
+        SYSLaunchMenu();
+    };
 
     VPADStatus vpadStatus{};
     VPADReadError vpadError{};
 
     while (WHBProcIsRunning()) {
+        if (exitTransitionPending) {
+            // Ne plus appeler OSScreenFlipBuffersEx/VPADRead pendant la transition Cafe OS
+            OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+            continue;
+        }
+
         if (initialScanPending) {
             initialScanPending = false;
             usbStatus = checkUsbFat32Mount(mocha);
             if (usbStatus.ready) {
-                state.statusMessage = "Analyse USB en cours (driver externe)...";
+                state.statusMessage = "Analyse de " + usbStatus.mountPath + " en cours...";
                 fatloader::ui::renderFrame(state, filtered);
+                fatloader::fs::Fat32Scanner scanner(usbStatus.mountPath);
                 state.games = scanner.scanAll();
                 state.selectedIndex = 0;
                 filtered = fatloader::ui::getFilteredIndices(state);
-                state.statusMessage = "usb_fat32:/ pret (" + std::to_string(state.games.size()) + " titres, driver externe).";
+                state.statusMessage = usbStatus.mountPath + " pret (" + std::to_string(state.games.size()) + " titres).";
             } else {
                 state.statusMessage = usbStatus.message;
             }
@@ -224,48 +287,70 @@ int main() {
             state.selectedIndex = filtered.size() - 1;
         }
 
-        if (!exitTransitionPending) {
-            VPADRead(VPAD_CHAN_0, &vpadStatus, 1, &vpadError);
-            if (vpadError == VPAD_READ_SUCCESS) {
-                if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
-                    state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
-                } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
-                    state.selectedIndex = (state.selectedIndex + filtered.size() - 1) % filtered.size();
-                } else if (vpadStatus.trigger & VPAD_BUTTON_X) {
-                    if (state.filter == fatloader::ui::PlatformFilter::All)
-                        state.filter = fatloader::ui::PlatformFilter::WiiU;
-                    else if (state.filter == fatloader::ui::PlatformFilter::WiiU)
-                        state.filter = fatloader::ui::PlatformFilter::Wii;
-                    else
-                        state.filter = fatloader::ui::PlatformFilter::All;
-                    state.selectedIndex = 0;
-                    filtered = fatloader::ui::getFilteredIndices(state);
-                } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
-                    state.statusMessage = "Chargement... Verification libmocha et usb_fat32:/...";
-                    fatloader::ui::renderFrame(state, filtered);
-                    usbStatus = checkUsbFat32Mount(mocha);
-                    state.games = usbStatus.ready ? scanner.scanAll() : std::vector<fatloader::fs::GameEntry>{};
-                    state.selectedIndex = 0;
-                    filtered = fatloader::ui::getFilteredIndices(state);
-                    state.statusMessage = usbStatus.ready
-                        ? "Analyse terminee (" + std::to_string(state.games.size()) + " titres, driver externe)."
-                        : usbStatus.message;
-                } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
-                    triggerAutoSplit(state.games[filtered[state.selectedIndex]], state, filtered);
-                } else if ((vpadStatus.trigger & VPAD_BUTTON_A) && !filtered.empty()) {
-                    auto& current = state.games[filtered[state.selectedIndex]];
-                    bool canLaunch = true;
-                    if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
-                        fatloader::config::kAutoSplitOver4Gb) {
-                        canLaunch = triggerAutoSplit(current, state, filtered);
+        VPADRead(VPAD_CHAN_0, &vpadStatus, 1, &vpadError);
+        if (vpadError == VPAD_READ_SUCCESS) {
+            if (vpadStatus.trigger & VPAD_BUTTON_MINUS) {
+                requestExitToMenu();
+                OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+                continue;
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_DOWN) && !filtered.empty()) {
+                state.selectedIndex = (state.selectedIndex + 1) % filtered.size();
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_UP) && !filtered.empty()) {
+                state.selectedIndex = (state.selectedIndex + filtered.size() - 1) % filtered.size();
+            } else if (vpadStatus.trigger & VPAD_BUTTON_X) {
+                if (state.filter == fatloader::ui::PlatformFilter::All)
+                    state.filter = fatloader::ui::PlatformFilter::WiiU;
+                else if (state.filter == fatloader::ui::PlatformFilter::WiiU)
+                    state.filter = fatloader::ui::PlatformFilter::Wii;
+                else
+                    state.filter = fatloader::ui::PlatformFilter::All;
+                state.selectedIndex = 0;
+                filtered = fatloader::ui::getFilteredIndices(state);
+            } else if (vpadStatus.trigger & VPAD_BUTTON_Y) {
+                state.statusMessage = "Chargement... Verification libmocha et USB FAT32...";
+                fatloader::ui::renderFrame(state, filtered);
+                usbStatus = checkUsbFat32Mount(mocha);
+                if (usbStatus.ready) {
+                    fatloader::fs::Fat32Scanner scanner(usbStatus.mountPath);
+                    state.games = scanner.scanAll();
+                } else {
+                    state.games.clear();
+                }
+                state.selectedIndex = 0;
+                filtered = fatloader::ui::getFilteredIndices(state);
+                state.statusMessage = usbStatus.ready
+                    ? "Analyse " + usbStatus.mountPath + " (" + std::to_string(state.games.size()) + " titres)."
+                    : usbStatus.message;
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_R) && !filtered.empty()) {
+                bool exitViaSelect = false;
+                triggerAutoSplit(state.games[filtered[state.selectedIndex]], state, filtered, exitViaSelect);
+                if (exitViaSelect) {
+                    requestExitToMenu();
+                    OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+                    continue;
+                }
+            } else if ((vpadStatus.trigger & VPAD_BUTTON_A) && !filtered.empty()) {
+                auto& current = state.games[filtered[state.selectedIndex]];
+                bool canLaunch = true;
+                if (current.status == fatloader::fs::Fat32Status::SplitRequired &&
+                    fatloader::config::kAutoSplitOver4Gb) {
+                    bool exitViaSelect = false;
+                    canLaunch = triggerAutoSplit(current, state, filtered, exitViaSelect);
+                    if (exitViaSelect) {
+                        requestExitToMenu();
+                        OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+                        continue;
                     }
-                    if (canLaunch) {
-                        const auto res = fatloader::launcher::launchGame(current);
-                        state.statusMessage = res.message;
-                        if (res.exitRequested) {
-                            exitTransitionPending = true;
-                            mocha.deinit(); // Libere Mocha avant la transition vWii
-                        }
+                }
+                if (canLaunch) {
+                    const auto res = fatloader::launcher::launchGame(current);
+                    state.statusMessage = res.message;
+                    if (res.exitRequested) {
+                        exitTransitionPending = true;
+                        fatloader::ui::renderFrame(state, filtered);
+                        mocha.deinit(); // Libere Mocha avant la transition vWii
+                        OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
+                        continue;
                     }
                 }
             }
@@ -275,7 +360,8 @@ int main() {
         OSSleepTicks(OSMillisecondsToTicks(kFrameSleepMs));
     }
 
-    fatloader::ui::clearAllBuffers();
+    // Ne JAMAIS appeler OSScreenClearBufferEx/OSScreenFlipBuffersEx apres la sortie
+    // de WHBProcIsRunning() : sous Aroma le foreground est deja libere (cause de blocage).
     mocha.deinit();
     OSScreenShutdown();
     std::free(tvBuf);

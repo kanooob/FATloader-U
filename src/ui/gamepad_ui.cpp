@@ -174,13 +174,16 @@ void renderFrame(const UiState& state, const std::vector<std::size_t>& filtered)
     }
     drawBoth(0, header.c_str());
 
-    const char* controls = "[A] Lancer [R] Split [X] Filtre [Y] Rescan [HOME] Quitter";
+    const char* controls = "[A] Lancer [R] Split [X] Filtre [Y] Rescan [-/SEL] Quitter";
     drawBoth(1, controls);
 
     if (filtered.empty()) {
-        drawBoth(4, "Aucun jeu affiche pour ce filtre sur l'USB FAT32.");
-        drawBoth(5, "Aucun montage interne: driver FAT32 externe requis.");
-        drawBoth(6, "App SD (FAT32 MBR). Verifiez usb_fat32:/ et cable Y.");
+        drawBoth(4, "Aucun jeu trouve sur USB FAT32.");
+        drawBoth(5, "vWii fonctionne grace au cIOS (USB Loader GX).");
+        drawBoth(6, "Sous Aroma, aucun driver USB FAT32 n'est integre.");
+        drawBoth(7, "Points testes: usb_fat32:/, usb01:/, usb:/, fat0:/");
+        drawBoth(8, "Disque auto-alimente: port USB arriere 0 ou cable Y.");
+        drawBoth(9, "Appuyez sur [-/SELECT] ou [HOME] pour quitter.");
     } else {
         std::size_t startIdx = 0;
         if (safeSelected >= kMaxVisibleRows) {
